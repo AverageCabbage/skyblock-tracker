@@ -317,6 +317,7 @@ const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading=
 
 async function dec(blob) { try { return await decodeInventory(blob); } catch (e) { console.warn(e); return []; } }
 
+const INIT_VIEW = (() => { const u = new URLSearchParams(location.search); let sv = {}; try { sv = JSON.parse(localStorage.getItem('last_view')) || {}; } catch {} const fromUrl = !!u.get('player'); return { player: u.get('player') || sv.player || '', profile: fromUrl ? u.get('profile') : sv.profile, tab: fromUrl ? u.get('tab') : sv.tab }; })();
 async function loadPlayer(ign, wantProfile, silent, cmp) {
     const key = getKey();
     if (!silent) content.innerHTML = '<p class="empty">Loading ' + esc(ign) + '...</p>';
@@ -368,7 +369,7 @@ async function loadPlayer(ign, wantProfile, silent, cmp) {
     if (cmp) return NEWS; // compare view: hand back the loaded player without touching the page
     STATE = NEWS;
     if (silent && oldState) { for (const k of Object.keys(oldState)) if (!(k in STATE) && !['nw', '_ownAcc', 'musC'].includes(k)) STATE[k] = oldState[k]; STATE.tab = oldState.tab; }
-    { const tq = new URLSearchParams(location.search).get('tab'); if (tq) STATE.tab = tq; }
+    { const tq = INIT_VIEW.tab; INIT_VIEW.tab = null; if (tq && TABS.some((t) => t[0] === tq)) STATE.tab = tq; }
     render();
     if (new URLSearchParams(location.search).get('auditall')) { // test hook: one fake item per distinct vanilla material in the whole item repo
         const seenM = new Set(), fake = [];
@@ -401,8 +402,9 @@ function morphKeep(root, html, keepEl) {
     }
     return true;
 }
+function syncView(s) { try { const v = { player: s.ign, profile: s.p.cute_name, tab: s.tab }; lsSet('last_view', v); history.replaceState(null, '', '?' + new URLSearchParams(v).toString()); } catch {} }
 function render() {
-    const s = STATE; const { p, me } = s; REG.clear(); regN = 0;
+    const s = STATE; const { p, me } = s; REG.clear(); regN = 0; syncView(s);
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
@@ -1679,8 +1681,7 @@ $('#keybanner').classList.add('hidden');
 
 $('#ign').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#load').click(); });
 document.addEventListener('change', (e) => { if (e.target.id === 'profsel') loadPlayer(e.target.dataset.ign, e.target.value).catch(showErr); });
-const q = new URLSearchParams(location.search).get('player');
-if (q) { $('#ign').value = q; $('#load').click(); }
+if (INIT_VIEW.player) { $('#ign').value = INIT_VIEW.player; histAdd('ign', INIT_VIEW.player); loadPlayer(INIT_VIEW.player, INIT_VIEW.profile || undefined).catch(showErr); }
 
 { const f = lsGet('lorefont', 'mono'); document.body.dataset.font = f; const sel = document.getElementById('fontsel'); if (sel) { sel.value = f; sel.addEventListener('change', () => { document.body.dataset.font = sel.value; lsSet('lorefont', sel.value); const pv = document.createElement('div'); toast('Lore font: ' + sel.options[sel.selectedIndex].text.replace('Lore font: ', '')); }); } }
 
