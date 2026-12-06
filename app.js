@@ -1082,6 +1082,7 @@ function tabAh(s) {
     L = a.sort === 'end' ? L.sort((x, y) => x.e - y.e) : L.sort((x, y) => (a.sort === 'low' ? x.p - y.p : y.p - x.p));
     const pages = Math.max(1, Math.ceil(L.length / AH_PER)); a.page = Math.min(a.page, pages - 1);
     const show = show0(L, a);
+    for (const x of show) sellerName(x.s);
     const need = show.filter((x) => x.ib && !x.it && !x.dec); if (need.length) { for (const x of need) x.dec = 1; Promise.all(need.map(async (x) => { try { const arr = await decodeInventory({ data: x.ib }); x.it = arr[0] || null; } catch { x.it = null; } })).then(() => neuModels(need.map((x) => x.it).filter(Boolean)).catch(() => {})).then(() => { if (STATE?.tab === 'ah') render(); }); }
     const status = AH.fail ? 'Could not load auctions: ' + esc(AH.fail) : (AH.loaded < (AH.lim || AH.total) || !AH.total ? 'Loading auctions: page ' + AH.loaded + '/' + (AH.total || '?') + '...' : AH.items.length.toLocaleString() + ' active auctions' + (AH.err ? ' (' + AH.err + ' pages failed)' : '') + ', data as of ' + new Date(AH.at).toLocaleTimeString() + (AH.lim < AH.total ? '. Phone mode: only ' + AH.lim + ' of ' + AH.total + ' pages loaded to save data (about ' + Math.round(AH.lim * 2.3) + ' MB), so this is a partial slice of the AH, not the full lowest BIN. Tap Load all for everything (about 100 MB)' : ''));
     let h = '<section><h3>' + icon('Auction House') + 'Auction House</h3><p class="hint">' + status + '. Source: the public Hypixel auctions endpoint (active, unclaimed auctions only; refreshes about every minute; ended auctions are not in it). Prices: BIN = buy-it-now price, otherwise the highest bid or starting bid. Hover for lore. Item art is matched by name (reforge and star prefixes stripped), so some items show a letter tile.</p>';
@@ -1096,9 +1097,9 @@ function tabAh(s) {
     h += '<div class="bzgrid ahgrid">' + show.map((x) => {
         const id = ahItemId(x.n); const real = x.it && x.it.tag ? x.it : null; const it = real ? { ...real, tag: { ...real.tag } } : id ? fakeItem(id, x.n) : { Count: 1, tag: { ExtraAttributes: { id: '?' }, display: { Name: x.n } } };
         const baseLore = real?.tag?.display?.Lore; const baseName = real?.tag?.display?.Name;
-        it.tag.display = { Name: baseName || '\u00a7' + ({ COMMON: 'f', UNCOMMON: 'a', RARE: '9', EPIC: '5', LEGENDARY: '6', MYTHIC: 'd', DIVINE: 'b', SPECIAL: 'c', VERY_SPECIAL: 'c' }[x.t] || 'f') + x.n, Lore: (baseLore || (x.l || '').split('\n')).concat(['', '\u00a77Seller price: \u00a76' + num(x.p) + ' coins', '\u00a77' + (x.b ? 'Buy it now' : 'Bids: \u00a7f' + x.bids) , '\u00a77Ends in: \u00a7e' + ahTime(x.e), '\u00a78/viewauction ' + x.u.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')]) };
+        it.tag.display = { Name: baseName || '\u00a7' + ({ COMMON: 'f', UNCOMMON: 'a', RARE: '9', EPIC: '5', LEGENDARY: '6', MYTHIC: 'd', DIVINE: 'b', SPECIAL: 'c', VERY_SPECIAL: 'c' }[x.t] || 'f') + x.n, Lore: (baseLore || (x.l || '').split('\n')).concat(['', '\u00a77Seller price: \u00a76' + num(x.p) + ' coins', '\u00a77Seller: \u00a7f' + sellerLabel(x.s), '\u00a77' + (x.b ? 'Buy it now' : 'Bids: \u00a7f' + x.bids) , '\u00a77Ends in: \u00a7e' + ahTime(x.e), '\u00a78/viewauction ' + x.u.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')]) };
         const rid = ++regN; it.__foot = () => ahFoot(x); REG.set(rid, it); const tg = ahTag(x);
-        return '<div class="slot has' + (loreHit(x) ? ' hl' : '') + '" data-r="' + rid + '" data-ah="copy|' + x.u + '" title="Click to copy /viewauction" style="position:relative;cursor:pointer;width:auto;height:auto;flex-direction:column;padding:6px;gap:3px;min-height:92px;justify-content:flex-start">' + visual(it) + '<span style="font-size:11px;line-height:1.1;text-align:center;color:' + (AH_RC[x.t] || '#fff') + '">' + esc(x.n) + '</span><span style="font-size:12px;color:#fa0;font-weight:700">' + coins(x.p) + '</span><span style="font-size:10px;color:#555">' + (x.b ? 'BIN' : 'Bid') + ' &middot; ' + ahTime(x.e) + '</span>' + (tg ? '<span class="gbtn" data-ah="graph|' + esc(tg) + '~' + encodeURIComponent(x.n.replace(/[^\w \[\]\-\']/g, '')) + '" title="Price history">&#128200;</span>' : '') + '</div>';
+        return '<div class="slot has' + (loreHit(x) ? ' hl' : '') + '" data-r="' + rid + '" data-ah="copy|' + x.u + '" title="Click to copy /viewauction" style="position:relative;cursor:pointer;width:auto;height:auto;flex-direction:column;padding:6px;gap:3px;min-height:92px;justify-content:flex-start">' + visual(it) + '<span style="font-size:11px;line-height:1.1;text-align:center;color:' + (AH_RC[x.t] || '#fff') + '">' + esc(x.n) + '</span><span style="font-size:12px;color:#fa0;font-weight:700">' + coins(x.p) + '</span><span style="font-size:10px;color:#555">' + (x.b ? 'BIN' : 'Bid') + ' &middot; ' + ahTime(x.e) + '</span><span style="font-size:10px;color:#8a93a6" title="Seller (looked up by UUID)">' + esc(sellerLabel(x.s)) + '</span>' + (tg ? '<span class="gbtn" data-ah="graph|' + esc(tg) + '~' + encodeURIComponent(x.n.replace(/[^\w \[\]\-\']/g, '')) + '" title="Price history">&#128200;</span>' : '') + '</div>';
     }).join('') + '</div>' + (CHART && CHART.kind === 'ah' ? chartHtml() : '');
     h += '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;color:#c9ccd3"><button class="tab" data-ah="pg|-1">&larr; Previous</button><span>Page ' + (a.page + 1) + ' / ' + pages + ' (' + L.length.toLocaleString() + ' results)</span><button class="tab" data-ah="pg|1">Next &rarr;</button></div></div></section>';
     return h;
@@ -2085,3 +2086,28 @@ function routeHtml(s) {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-route]'); if (b && STATE) { e.stopPropagation(); tt.style.display = 'none'; STATE.route = b.dataset.route; render(); return; } const c = e.target.closest?.('[data-route-close]'); if (c && STATE?.route && (c.dataset.routeClose === '1' || e.target === c)) { STATE.route = null; render(); } });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && STATE?.route) { STATE.route = null; render(); } });
+
+// ---- Seller names. The auctions API only gives the auctioneer UUID. Names come from playerdb.co (primary) and api.ashcon.app (fallback), both free and CORS-open; Mojang's own session server blocks browsers. Results are cached 7 days in localStorage (name_cache), only the visible page is looked up, at most 2 requests at a time with a 250 ms gap, and a 429 or repeated failure pauses lookups for a while.
+const SN = { cache: (() => { try { return JSON.parse(localStorage.getItem('name_cache')) || {}; } catch { return {}; } })(), q: [], busy: 0, bad: {}, pauseUntil: 0, fails: 0, T: 0 };
+const SN_TTL = 7 * 864e5;
+function sellerName(u) {
+    if (!u) return null; const c = SN.cache[u]; if (c && Date.now() - c[1] < SN_TTL) return c[0];
+    if (!SN.q.includes(u) && !(SN.bad[u] > Date.now()) && !SN.inflight?.has(u)) { SN.q.push(u); snPump(); } return null;
+}
+const sellerLabel = (u) => { const n = sellerName(u); return n || (SN.bad[u] > Date.now() ? (u || '').slice(0, 8) + '... (name lookup failed)' : 'looking up seller...'); };
+function snPump() {
+    if (Date.now() < SN.pauseUntil) { clearTimeout(SN.T); SN.T = setTimeout(snPump, SN.pauseUntil - Date.now() + 50); return; }
+    while (SN.busy < 2 && SN.q.length) {
+        const u = SN.q.shift(); SN.busy++; (SN.inflight ||= new Set()).add(u);
+        snFetch(u).then((n) => { SN.cache[u] = [n, Date.now()]; SN.fails = 0; try { localStorage.setItem('name_cache', JSON.stringify(SN.cache)); } catch {} }).catch((e) => { SN.bad[u] = Date.now() + 60000; if (++SN.fails >= 4 || e?.status === 429) { SN.pauseUntil = Date.now() + 30000; SN.fails = 0; } })
+            .finally(() => { SN.busy--; SN.inflight.delete(u); if (STATE?.tab === 'ah') { clearTimeout(SN.R); SN.R = setTimeout(() => { if (STATE?.tab === 'ah') render(); }, 300); } setTimeout(snPump, 250); });
+    }
+}
+async function snFetch(u) {
+    const tries = [
+        async () => { const r = await fetch('https://playerdb.co/api/player/minecraft/' + u); if (r.status === 429) { const e = new Error('429'); e.status = 429; throw e; } const d = await r.json(); if (d.success) return d.data.player.username; },
+        async () => { const r = await fetch('https://api.ashcon.app/mojang/v2/user/' + u); if (r.status === 429) { const e = new Error('429'); e.status = 429; throw e; } const d = await r.json(); if (d.username) return d.username; },
+    ];
+    let last; for (const t of tries) { try { const n = await t(); if (n) return n; } catch (e) { last = e; if (e?.status === 429) throw e; } }
+    throw last || new Error('no name');
+}
