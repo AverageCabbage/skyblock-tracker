@@ -311,7 +311,7 @@ function cataTip(name, xp) {
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
     ['overview', 'Overview', 'item/diamond_sword'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
-    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['weight', 'Weight', 'item/iron_ingot'],
+    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
 
@@ -406,7 +406,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: tabOverview, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, weight: tabWeight }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), mk = '<section><h3>' + icon('Slayers') + 'Slayers</h3>', i = o.indexOf(mk); return i < 0 ? o + tabWeight(x) : o.slice(0, i) + tabWeight(x) + o.slice(i); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     content.innerHTML = html;
