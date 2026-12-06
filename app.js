@@ -1057,11 +1057,22 @@ const AH_STARS = [['', 'Stars: off'], ['\u272a', '\u272a (1)'], ['\u272a\u272a',
 const ahEffQ = (q, st) => !st ? q : (q === '' || /\s$/.test(q)) ? q + st : q + ' ' + st;
 // A star search must match the exact star count: the character after the stars may not be another star or a master-star glyph
 const ahNameHas = (n, eff, st) => { const nl = n.toLowerCase(); if (!st) return nl.includes(eff); let i = nl.indexOf(eff); while (i >= 0) { const nx = nl[i + eff.length], pv = i > 0 ? nl[i - 1] : ''; if ((!nx || !/[\u272a\u278a-\u278e]/.test(nx)) && !/[\u272a\u278a-\u278e]/.test(pv)) return true; i = nl.indexOf(eff, i + 1); } return false; };
+// Search match: every typed word must appear in the name (apostrophes ignored, so "necron leggings" finds "Necron's Leggings"); a star filter must equal the item's exact star run (5 stars alone never matches 5 + master).
+const ahNorm = (t) => t.toLowerCase().replace(/[\u2018\u2019']/g, '');
+function ahMatch(n, q, st) {
+    const base = n.replace(/[\u272a\u278a-\u278e]/g, ' ');
+    if (!ahNorm(q).split(/\s+/).filter(Boolean).every((w) => ahNorm(base).includes(w))) return false;
+    if (!st) return true;
+    const m = n.match(/\u272a+[\u278a-\u278e]?/); return !!m && m[0] === st;
+}
 const show0 = (L, a) => L.slice(a.page * AH_PER, (a.page + 1) * AH_PER);
 function tabAh(s) {
     s.ah = s.ah || { cat: '', sort: 'low', type: 'bin', rar: 'ALL', q: '', lore: '', loreOnly: false, page: 0 }; const a = s.ah; ahLoad();
-    const st = a.stars || '', q = ahEffQ(a.q, st).toLowerCase(); const lq = (a.lore || '').toLowerCase().trim(); const loreHit = (x) => !!lq && strip(x.l || '').toLowerCase().includes(lq);
-    let L = AH.items.filter((x) => (!a.cat || x.c === a.cat) && (a.type === 'all' || (a.type === 'bin') === x.b) && (a.rar === 'ALL' || x.t === a.rar) && (!q || ahNameHas(x.n, q, st)) && (!(a.loreOnly && lq) || loreHit(x)));
+    const st = a.stars || '', q = ahEffQ(a.q, st).toLowerCase();
+    if (/[\u278a-\u278e]/.test(st) && AH.lim && AH.lim < AH.total && !AH.all) setTimeout(() => { if (!AH.all) { AH.all = true; AH.items = []; AH.loaded = 0; AH.started = false; ahLoad(); } }, 0);
+    /* master stars are rare: a partial slice hides most of them, so load every page */
+    const lq = (a.lore || '').toLowerCase().trim(); const loreHit = (x) => !!lq && strip(x.l || '').toLowerCase().includes(lq);
+    let L = AH.items.filter((x) => (!a.cat || x.c === a.cat) && (a.type === 'all' || (a.type === 'bin') === x.b) && (a.rar === 'ALL' || x.t === a.rar) && ahMatch(x.n, a.q, st) && (!(a.loreOnly && lq) || loreHit(x)));
     L = a.sort === 'end' ? L.sort((x, y) => x.e - y.e) : L.sort((x, y) => (a.sort === 'low' ? x.p - y.p : y.p - x.p));
     const pages = Math.max(1, Math.ceil(L.length / AH_PER)); a.page = Math.min(a.page, pages - 1);
     const show = show0(L, a);
