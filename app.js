@@ -1780,11 +1780,11 @@ const rdate = (t) => t ? new Date(t).toLocaleDateString(undefined, { year: 'nume
 const rname = (k) => prettyKey(String(k).replace(/^rift_/, ''));
 function tabRift(s) {
     const me = s.me, r = me.rift || {}, ps = me.player_stats?.rift || {}, cur = me.currencies || {};
-    const hasData = (o) => o !== null && typeof o === 'object' ? Object.values(o).some(hasData) : o !== undefined; const none = !hasData(r) && !Object.keys(ps).length && cur.motes_purse == null;
+    const hasData = (o) => o !== null && typeof o === 'object' ? Object.values(o).some(hasData) : o != null; const none = !hasData({ ...r, access: null }) && !Object.keys(ps).length && cur.motes_purse == null;
     const tt = (n, lines) => '<div style="color:#fa0;font-weight:700">' + esc(n) + '</div>' + lines.map((l) => '<div style="color:#aaa">' + l + '</div>').join('');
     const stat = (k, v, tip, ic) => '<div class="stat"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><div class="k">' + (ic ? tabIcon(ic) : '') + esc(k) + '</div><div class="v">' + v + '</div></div>';
     let h = '<section><h3>' + tabIcon('item/ender_eye') + 'The Rift</h3>';
-    if (none) return h + '<p class="empty">The API returns no Rift data for this profile member (the player has not entered the Rift on this profile, or the Rift data is not shared).</p></section>';
+    if (none) return h + '<p class="empty">The API returns no Rift progress for this profile member: no Motes, souls, Timecharms, eyes, cats, Rift items or Rift stats. That means the Rift has not been entered on this profile (or the data is not shared).' + (r.access?.charge_track_timestamp ? ' The only Rift field present is a charge-track timestamp (' + rdate(r.access.charge_track_timestamp) + ').' : '') + '</p></section>';
     const lt = Object.entries(ps).filter(([k]) => k !== 'visits' && k !== 'pass_consumed' && k !== 'lifetime_motes_earned' && k !== 'motes_orb_pickup');
     h += '<div class="statgrid">' +
         stat('Motes (purse)', cur.motes_purse != null ? num(cur.motes_purse) : '-', tt('Motes purse', ['Current Motes, from currencies.motes_purse.']), 'item/ender_eye') +
