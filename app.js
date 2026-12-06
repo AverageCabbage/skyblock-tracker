@@ -311,7 +311,7 @@ function cataTip(name, xp) {
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
     ['overview', 'Overview', 'item/diamond_sword'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
-    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'],
+    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['weight', 'Weight', 'item/iron_ingot'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
 
@@ -406,7 +406,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: tabOverview, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift }[s.tab])(s);
+    html += ({ overview: tabOverview, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, weight: tabWeight }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     content.innerHTML = html;
@@ -1844,5 +1844,45 @@ function tabRift(s) {
     const vz = (me.player_data?.visited_zones || []).filter((z) => /^rift/i.test(z));
     h += '<h3>' + tabIcon('item/map') + 'Visited Rift zones <span style="color:var(--dim);font-weight:400;font-size:14px">' + vz.length + '</span></h3><p class="hint">' + (vz.length ? vz.map((z) => esc(rname(z))).join(', ') : 'None recorded.') + '</p>';
     h += '<h3>Not readable from the API</h3><p class="hint">Rift Time (and its sources), Rift Necklace stats, Enigma bonus stat totals, Motes per hour, Rift-specific SkyBlock XP, per-NPC dialogue progress beyond the fields above, and Rift item prices. Pets that give Rift Time are in the normal Pets tab. Names marked "from the wiki" are not API fields.</p></section>';
+    return h;
+}
+
+// ---- Senither weight tab. Formula source: Senither/hypixel-skyblock-facade (src/generators/{Skills,Slayers,Dungeons}Generator.ts, src/constants), the same numbers as Altpapier/SkyHelperAPI constants/senitherWeight.js, which SkyHelper uses. Ported line by line; level tables from those repos.
+const SW_XP = [50, 125, 200, 300, 500, 750, 1000, 1500, 2000, 3500, 5000, 7500, 10000, 15000, 20000, 30000, 50000, 75000, 100000, 200000, 300000, 400000, 500000, 600000, 700000, 800000, 900000, 1000000, 1100000, 1200000, 1300000, 1400000, 1500000, 1600000, 1700000, 1800000, 1900000, 2000000, 2100000, 2200000, 2300000, 2400000, 2500000, 2600000, 2750000, 2900000, 3100000, 3400000, 3700000, 4000000, 4300000, 4600000, 4900000, 5200000, 5500000, 5800000, 6100000, 6400000, 6700000, 7000000];
+const SW_CATA = [50, 75, 110, 160, 230, 330, 470, 670, 950, 1340, 1890, 2665, 3760, 5260, 7380, 10300, 14400, 20000, 27600, 38000, 52500, 71500, 97000, 132000, 180000, 243000, 328000, 445000, 600000, 800000, 1065000, 1410000, 1900000, 2500000, 3300000, 4300000, 5600000, 7200000, 9200000, 12000000, 15000000, 19000000, 24000000, 30000000, 38000000, 48000000, 60000000, 75000000, 93000000, 116250000];
+const SW_SKILLS = { mining: { e: 1.18207448, d: 259634, m: 60 }, foraging: { e: 1.232826, d: 259634, m: 50 }, enchanting: { e: 0.96976583, d: 882758, m: 60 }, farming: { e: 1.217848139, d: 220689, m: 60 }, combat: { e: 1.15797687265, d: 275862, m: 60 }, fishing: { e: 1.406418, d: 88274, m: 50 }, alchemy: { e: 1.0, d: 1103448, m: 50 }, taming: { e: 1.14744, d: 441379, m: 50 } };
+const SW_SLAYERS = { revenant: { api: 'zombie', d: 2208, mod: 0.15 }, tarantula: { api: 'spider', d: 2118, mod: 0.08 }, sven: { api: 'wolf', d: 1962, mod: 0.015 }, enderman: { api: 'enderman', d: 1430, mod: 0.017 } };
+const SW_CLASSES = { healer: 'healer', mage: 'mage', berserker: 'berserk', archer: 'archer', tank: 'tank' };
+const SW_L50 = 569809640, SW_S50 = 55172425, SW_S60 = 111672425;
+function swLevel(xp, table, max) { let lv = 0; for (const t of table) { xp -= t; if (xp < 0) return Math.min(lv + (1 - (-xp) / t), max); lv++; } return Math.min(lv, max); }
+function swSkill(k, xp) { const g = SW_SKILLS[k]; const lv = swLevel(xp, SW_XP, g.m); const mx = g.m === 60 ? SW_S60 : SW_S50; let base = Math.pow(lv * 10, 0.5 + g.e + lv / 100) / 1250; if (xp > mx) base = Math.round(base); return { lv, xp, w: base, o: xp <= mx ? 0 : Math.pow((xp - mx) / g.d, 0.968) }; }
+function swSlayer(k, xp) { const g = SW_SLAYERS[k]; if (xp <= 1e6) return { xp, w: xp === 0 ? 0 : xp / g.d, o: 0 }; let rem = xp - 1e6, mod = g.mod, o = 0; while (rem > 0) { const left = Math.min(rem, 1e6); o += Math.pow(left / (g.d * (1.5 + mod)), 0.942); mod += g.mod; rem -= left; } return { xp, w: 1e6 / g.d, o }; }
+function swDung(type, xp) { const pm = type === 'catacombs' ? 0.0002149604615 : 0.0000045254834; const lv = swLevel(xp, SW_CATA, 50); const base = Math.pow(lv, 4.5) * pm; if (xp <= SW_L50) return { lv, xp, w: base, o: 0 }; const splitter = (4 * SW_L50) / base; return { lv, xp, w: Math.floor(base), o: Math.pow((xp - SW_L50) / splitter, 0.968) || 0 }; }
+function senitherWeight(me) {
+    const ex = me.player_data?.experience || {}, sb = me.slayer?.slayer_bosses || {}, dg = me.dungeons || {};
+    const skills = {}; for (const k of Object.keys(SW_SKILLS)) skills[k] = swSkill(k, ex['SKILL_' + k.toUpperCase()] || 0);
+    const slayers = {}; for (const [k, g] of Object.entries(SW_SLAYERS)) slayers[k] = swSlayer(k, sb[g.api]?.xp || 0);
+    const dungeons = { catacombs: swDung('catacombs', dg.dungeon_types?.catacombs?.experience || 0) };
+    for (const [k, api] of Object.entries(SW_CLASSES)) dungeons[k] = swDung(k, dg.player_classes?.[api]?.experience || 0);
+    const sum = (o, f) => Object.values(o).reduce((t, x) => t + x[f], 0);
+    const grp = (o) => ({ w: sum(o, 'w'), o: sum(o, 'o') });
+    const g = { skills: grp(skills), slayers: grp(slayers), dungeons: grp(dungeons) };
+    return { skills, slayers, dungeons, g, w: g.skills.w + g.slayers.w + g.dungeons.w, o: g.skills.o + g.slayers.o + g.dungeons.o };
+}
+function tabWeight(s) {
+    const W = senitherWeight(s.me); const f2 = (n) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const hasSk = Object.values(W.skills).some((x) => x.xp > 0);
+    const rows = (o, nm, ic, dung) => Object.entries(o).map(([k, x]) => '<tr data-tip="' + esc('<div style="color:#fa0;font-weight:700">' + prettyKey(k) + '</div><div style="color:#aaa">Weight ' + f2(x.w) + ' + overflow ' + f2(x.o) + ' = ' + f2(x.w + x.o) + '</div>' + (x.lv != null ? '<div style="color:#aaa">Level used: ' + x.lv.toFixed(2) + '</div>' : '') + '<div style="color:#aaa">XP: ' + Math.round(x.xp).toLocaleString() + '</div>') + '"><td style="text-align:left">' + tabIcon(ic[k] || ic._) + prettyKey(k) + '</td><td>' + (x.lv != null ? x.lv.toFixed(2) : '-') + '</td><td>' + num(x.xp) + '</td><td>' + f2(x.w) + '</td><td>' + f2(x.o) + '</td><td><b>' + f2(x.w + x.o) + '</b></td></tr>').join('');
+    const head = ['Name', 'Level used', 'XP', 'Weight', 'Overflow', 'Total'];
+    const sub = (n, g) => '<div class="subgrp" style="color:var(--text)"><b>' + n + '</b> &middot; weight ' + f2(g.w) + ' + overflow ' + f2(g.o) + ' = <b>' + f2(g.w + g.o) + '</b></div>';
+    let h = '<section><h3>' + tabIcon('item/iron_ingot') + 'Senither weight</h3><div class="statgrid">' +
+        '<div class="stat"><div class="k">Total weight (weight + overflow)</div><div class="v">' + f2(W.w + W.o) + '</div></div>' +
+        '<div class="stat"><div class="k">Weight (no overflow)</div><div class="v">' + f2(W.w) + '</div></div>' +
+        '<div class="stat"><div class="k">Overflow</div><div class="v">' + f2(W.o) + '</div></div></div>' +
+        sub('Skills', W.g.skills) + tbl(head, rows(W.skills, 'skills', { _: 'item/diamond_pickaxe', mining: 'item/iron_pickaxe', foraging: 'item/iron_axe', enchanting: 'item/enchanted_book', farming: 'item/iron_hoe', combat: 'item/iron_sword', fishing: 'item/fishing_rod', alchemy: 'item/brewing_stand', taming: 'item/bone' })) +
+        sub('Slayers', W.g.slayers) + tbl(head, rows(W.slayers, 'slayers', { _: 'item/rotten_flesh', revenant: 'item/rotten_flesh', tarantula: 'item/spider_eye', sven: 'item/bone', enderman: 'item/ender_pearl' })) +
+        sub('Dungeons', W.g.dungeons) + tbl(head, rows(W.dungeons, 'dungeons', { _: 'item/iron_sword', catacombs: 'item/nether_star' })) +
+        '<p class="hint">Formula: Senither\'s weight (Senither/hypixel-skyblock-facade, ported line by line) with the same constants as Altpapier/SkyHelperAPI, which SkyHelper uses. Skills: 8 skills with weight (carpentry, runecrafting have none), level capped at 50 (Foraging, Fishing, Alchemy, Taming) or 60 (Mining, Enchanting, Farming, Combat); the weight uses the level with its fraction, and XP beyond the cap adds overflow. Slayers: Revenant, Tarantula, Sven, Enderman only, from slayer XP (Blaze and Vampire have no Senither weight). Dungeons: Catacombs plus the five classes, level capped at 50, overflow beyond. <b>Total</b> adds weight and overflow, as SkyHelperAPI does for its total. The original facade API reports them separately.</p>' +
+        '<p class="hint">Caveats: Senither\'s formula is community-defined and old (its newest changelog entries predate the newer skills and caps), so it ranks players by its own scale, not by game power. I could not run SkyHelper\'s live bot to compare, so I verified against the source code only. If a player\'s skill API is off, the facade falls back to achievement levels; this page shows 0 for those skills.' + (hasSk ? '' : ' <b>No skill XP found for this profile member (skill API disabled or empty).</b>') + '</p></section>';
     return h;
 }
