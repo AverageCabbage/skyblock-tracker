@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Cabbage Tracker</title>
 <link rel="stylesheet" href="style.css">
+<script>(function(){var l=document.querySelector('link[href="style.css"]');l.href="style.css?v="+Math.floor(Date.now()/60000);})();</script>
 </head>
 <body>
 <header class="topbar">
@@ -33,6 +34,6 @@
 
 <script src="nbt.js"></script>
 <script src="bazaar-map.js"></script>
-<script src="app.js"></script>
+<script>document.write('<script src="app.js?v=' + Math.floor(Date.now() / 60000) + '"><\/script>');</script>
 </body>
 </html>

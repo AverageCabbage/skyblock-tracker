@@ -317,7 +317,7 @@ const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading=
 
 async function dec(blob) { try { return await decodeInventory(blob); } catch (e) { console.warn(e); return []; } }
 
-const INIT_VIEW = (() => { const u = new URLSearchParams(location.search); let sv = {}; try { sv = JSON.parse(localStorage.getItem('last_view')) || {}; } catch {} const fromUrl = !!u.get('player'); return { player: u.get('player') || sv.player || '', profile: fromUrl ? u.get('profile') : sv.profile, tab: fromUrl ? u.get('tab') : sv.tab }; })();
+const INIT_VIEW = (() => { const u = new URLSearchParams(location.search); let sv = {}; try { sv = JSON.parse(localStorage.getItem('last_view')) || {}; } catch {} const fromUrl = !!u.get('player'); let ui = null, ly = 0; try { const lu = JSON.parse(localStorage.getItem('last_ui')) || null; const hm = /[#&]u=([^&]*)/.exec(location.hash); if (hm) { ui = JSON.parse(decodeURIComponent(hm[1])); } if (lu && (!fromUrl || (lu.player || '').toLowerCase() === (u.get('player') || '').toLowerCase() && lu.profile === u.get('profile'))) { if (!ui && !fromUrl) ui = lu.ui; ly = lu.y || 0; } } catch {} return { player: u.get('player') || sv.player || '', profile: fromUrl ? u.get('profile') : sv.profile, tab: fromUrl ? u.get('tab') : sv.tab, ui, y: ly }; })();
 async function loadPlayer(ign, wantProfile, silent, cmp) {
     const key = getKey();
     if (!silent) content.innerHTML = '<p class="empty">Loading ' + esc(ign) + '...</p>';
@@ -370,6 +370,8 @@ async function loadPlayer(ign, wantProfile, silent, cmp) {
     STATE = NEWS;
     if (silent && oldState) { for (const k of Object.keys(oldState)) if (!(k in STATE) && !['nw', '_ownAcc', 'musC'].includes(k)) STATE[k] = oldState[k]; STATE.tab = oldState.tab; }
     { const tq = INIT_VIEW.tab; INIT_VIEW.tab = null; if (tq && TABS.some((t) => t[0] === tq)) STATE.tab = tq; }
+    if (!silent && !cmp && oldState && oldState.ign === STATE.ign) { STATE.tab = oldState.tab; for (const k of UI_KEYS) if (oldState[k] !== undefined && k !== 'route') STATE[k] = oldState[k]; }
+    if (!silent && !cmp && (INIT_VIEW.ui || INIT_VIEW.y)) { applyUI(INIT_VIEW.ui, INIT_VIEW.y); INIT_VIEW.ui = null; INIT_VIEW.y = 0; }
     render();
     if (new URLSearchParams(location.search).get('auditall')) { // test hook: one fake item per distinct vanilla material in the whole item repo
         const seenM = new Set(), fake = [];
@@ -402,7 +404,7 @@ function morphKeep(root, html, keepEl) {
     }
     return true;
 }
-function syncView(s) { try { const v = { player: s.ign, profile: s.p.cute_name, tab: s.tab }; lsSet('last_view', v); history.replaceState(null, '', '?' + new URLSearchParams(v).toString()); } catch {} }
+function syncView() { saveUI(); }
 function render() {
     const s = STATE; const { p, me } = s; REG.clear(); regN = 0; syncView(s);
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
@@ -1947,3 +1949,43 @@ function tabMisc(s) {
     }
     return h + '</div></section>';
 }
+
+// ---- Reload persistence. The whole viewed state is captured as small JSON: player, profile and tab in the query string, every filter/sort/page/search/selection in the URL hash (#u=...), and the scroll position plus a copy of everything in localStorage ('last_view', 'last_ui'). A bare reload restores from localStorage; a shared link carries the hash.
+const UI_KEYS = ['enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
+const MK_KEYS = ['mode', 'q', 'tag', 'name', 'f', 'order', 'page', 'range', 'bq', 'bTag', 'bRange'];
+function slim(o, d = 0) { if (o == null || typeof o === 'number' || typeof o === 'boolean') return o; if (typeof o === 'string') return o.length > 300 ? o.slice(0, 300) : o; if (d > 2) return undefined; if (Array.isArray(o)) return o.length > 50 ? undefined : o.map((x) => slim(x, d + 1)).filter((x) => x !== undefined); if (typeof o === 'object') { const r = {}; for (const [k, v] of Object.entries(o)) { const x = slim(v, d + 1); if (x !== undefined) r[k] = x; } return r; } return undefined; }
+function captureUI() {
+    const s = STATE; if (!s) return null; const ui = {};
+    for (const k of UI_KEYS) if (s[k] !== undefined && s[k] !== null) { const v = slim(s[k]); if (v !== undefined) ui[k] = v; }
+    const mk = {}; for (const k of MK_KEYS) { const v = slim(MK[k]); if (v !== undefined && v !== '' && !(typeof v === 'object' && !Object.keys(v).length)) mk[k] = v; } if (Object.keys(mk).length) ui.mk = mk;
+    const ci = document.getElementById('cmpign'); const cmp = ci ? { ign: ci.value.trim(), prof: (document.getElementById('cmpprof')?.value || '').trim() } : s.cmp?.ign ? { ign: s.cmp.ign, prof: s.cmp.prof || '' } : null; if (cmp && cmp.ign) ui.cmp = cmp;
+    return ui;
+}
+function saveUI(scrollOnly) {
+    try {
+        const s = STATE; if (!s) return; const v = { player: s.ign, profile: s.p.cute_name, tab: s.tab };
+        const prev = (() => { try { return JSON.parse(localStorage.getItem('last_ui')) || {}; } catch { return {}; } })();
+        const ui = scrollOnly ? prev.ui || {} : captureUI(); const y = Math.round(window.scrollY);
+        lsSet('last_view', v); lsSet('last_ui', { player: v.player, profile: v.profile, ui, y });
+        const hash = Object.keys(ui || {}).length ? '#u=' + encodeURIComponent(JSON.stringify(ui)) : '';
+        history.replaceState(null, '', '?' + new URLSearchParams(v).toString() + (hash.length < 3000 ? hash : ''));
+    } catch {}
+}
+let uiT = 0; const saveSoon = (so) => { clearTimeout(uiT); uiT = setTimeout(() => saveUI(so), 250); };
+['input', 'change', 'click', 'keyup'].forEach((ev) => document.addEventListener(ev, () => saveSoon(false), true));
+window.addEventListener('scroll', () => { clearTimeout(saveSoon.st); saveSoon.st = setTimeout(() => saveUI(true), 300); }, { passive: true });
+window.addEventListener('pagehide', () => saveUI(false));
+function applyUI(ui, y) {
+    const s = STATE; ui = ui || {};
+    for (const k of UI_KEYS) if (ui[k] !== undefined) s[k] = ui[k];
+    if (ui.mk) for (const k of MK_KEYS) if (ui.mk[k] !== undefined) MK[k] = ui.mk[k];
+    if (ui.cmp) s.cmp = { ign: ui.cmp.ign, prof: ui.cmp.prof };
+    if (ui.ah) s.ah = ui.ah;
+    setTimeout(() => {
+        if (s !== STATE) return;
+        if (s.tab === 'mk') { if (MK.mode === 'ah' && (MK.tag || MK.q)) { mkLoadOpts().then(() => mkSearch(true)); } else if (MK.mode === 'bz' && MK.bTag) mkBzPick(MK.bTag); }
+        if (s.tab === 'cmp' && ui.cmp?.ign) { const i = document.getElementById('cmpign'); if (i) { i.value = ui.cmp.ign; const p = document.getElementById('cmpprof'); if (p) p.value = ui.cmp.prof || ''; cmpGo(); } }
+    }, 50);
+    if (y) for (const t of [100, 600, 1500, 3000]) setTimeout(() => { if (document.documentElement.scrollHeight > y + 100 && Math.abs(window.scrollY - y) > 5 && !applyUI.moved) window.scrollTo(0, y); }, t);
+}
+window.addEventListener('wheel', () => { applyUI.moved = true; }, { passive: true, once: true }); window.addEventListener('touchmove', () => { applyUI.moved = true; }, { passive: true, once: true });
