@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cabbage Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+    <h1>Cabbage Tracker</h1>
+    <div class="controls">
+        <input id="ign" type="text" placeholder="Minecraft name" autocomplete="off">
+        <button id="load">Load</button>
+        <button id="setkey" class="ghost">API key</button>
+        <button id="arbtn" class="ghost" title="Re-pull prices every 2 minutes and your profile every 6 minutes">Auto-refresh: on</button><span id="arstat" class="hint" style="font-size:12px"></span>
+        <select id="fontsel" title="Item lore font"><option value="mono">Lore font: Classic mono</option><option value="smooth">Smooth (Inter)</option><option value="round">Rounded (Nunito)</option><option value="pixel">Pixel (VT323)</option><option value="serif">Serif (Merriweather)</option></select>
+    </div>
+</header>
+
+<div id="keybanner" class="banner hidden">
+    Add your Hypixel API key to load profile data. It is saved only in this browser, never sent anywhere except api.hypixel.net.
+</div>
+
+<main id="content">
+    <p class="empty">Enter a Minecraft name to start. No API key needed: profile lookups use the tracker's shared proxy (you can still add your own key with the API key button).</p>
+</main>
+
+<footer>
+    <span id="stamp"></span>
+    <span>Item textures: refraction's 250k pack by looshy (see packs/refraction/CREDITS.txt), vanilla fallback, Hypixel SkyBlock pack for custom items. Prices: Hypixel bazaar + SkyCofl &middot; Networth: coming next</span>
+</footer>
+
+<script src="nbt.js"></script>
+<script src="bazaar-map.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

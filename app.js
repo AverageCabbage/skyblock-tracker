@@ -1,0 +1,1749 @@
+// Cabbage Tracker - fully client-side. Prices: Hypixel bazaar (keyless) + SkyCofl.
+// Profile: api.hypixel.net with the user's key, stored only in this browser.
+
+const $ = (s) => document.querySelector(s);
+const content = $('#content');
+
+// Key-free profile lookups go through the tracker's own Cloudflare Worker (it holds the Hypixel key as a secret). A key saved in this browser is used directly instead.
+const WORKER = 'https://cabbagetracker.averagecabbage5555.workers.dev';
+function getKey() { return localStorage.getItem('hypixel_key') || ''; }
+function setKey(k) { k ? localStorage.setItem('hypixel_key', k) : localStorage.removeItem('hypixel_key'); }
+
+async function j(url, key) {
+    const r = await fetch(url, key ? { headers: { 'API-Key': key } } : {});
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.cause || `${r.status} on ${url}`);
+    return data;
+}
+
+function fmt(n) {
+    if (n == null || isNaN(n)) return '-';
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return Math.round(n).toString();
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+
+const PACKDIR = 'packs/refraction/textures/';
+const COVER = new Set();
+const coverP = fetch('packs/refraction/manifest.json').then((r) => r.json()).then((l) => l.forEach((x) => COVER.add(x))).catch(() => {});
+const texUrl = (p) => (COVER.has(p + '.png') || COVER.has(p) ? PACKDIR + p + '.png' : TEX + p + '.png');
+const TEX = 'https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.21.4/assets/minecraft/textures/';
+const ICON = {
+    farming:'item/diamond_hoe', mining:'item/diamond_pickaxe', combat:'item/stone_sword', foraging:'block/jungle_log',
+    fishing:'item/fishing_rod', enchanting:'block/enchanting_table_top', alchemy:'item/brewing_stand', carpentry:'block/crafting_table_front',
+    runecrafting:'item/magma_cream', social:'item/cake', taming:'item/bone', hunting:'item/bow',
+    zombie:'item/rotten_flesh', spider:'item/spider_eye', wolf:'item/bone', enderman:'item/ender_pearl', blaze:'item/blaze_rod', vampire:'item/redstone',
+    Skills:'item/diamond_pickaxe', Slayers:'item/iron_sword', Dungeons:'block/mossy_stone_bricks', Bazaar:'item/gold_ingot',
+    Catacombs:'block/mossy_stone_bricks', Secrets:'item/ender_eye',
+};
+const icon = (k) => ICON[k] ? '<img class="ico" src="' + texUrl(ICON[k]) + '" alt="" loading="lazy">' : '';
+
+
+// IGN -> uuid. Mojang blocks browser calls (no CORS), so use CORS-open mirrors, verified Dec 5 2026.
+async function resolveIgn(ign) {
+    if (/^[0-9a-f]{32}$/i.test(ign.replace(/-/g, ''))) return { uuid: ign.replace(/-/g, '').toLowerCase(), name: ign };
+    const cache = JSON.parse(localStorage.getItem('uuid_cache') || '{}');
+    const ck = ign.toLowerCase();
+    if (cache[ck]) return cache[ck];
+    const tries = [
+        async () => { const d = await (await fetch('https://playerdb.co/api/player/minecraft/' + encodeURIComponent(ign))).json(); if (d.success) return { uuid: d.data.player.raw_id, name: d.data.player.username }; if (d.code === 'minecraft.invalid_username') return 'none'; },
+        async () => { const d = await (await fetch('https://api.minetools.eu/uuid/' + encodeURIComponent(ign))).json(); if (d.id) return { uuid: d.id, name: d.name }; if (d.status === 'ERR') return 'none'; },
+        async () => { const d = await (await fetch('https://api.ashcon.app/mojang/v2/user/' + encodeURIComponent(ign))).json(); if (d.uuid) return { uuid: d.uuid.replace(/-/g, ''), name: d.username }; },
+    ];
+    for (const t of tries) {
+        try { const r = await t(); if (r === 'none') throw new Error('No Minecraft player named "' + ign + '"'); if (r) { cache[ck] = r; localStorage.setItem('uuid_cache', JSON.stringify(cache)); return r; } }
+        catch (e) { if (String(e.message).startsWith('No Minecraft')) throw e; }
+    }
+    throw new Error('Username lookup services are all unavailable right now. Try again, or paste the 32-character uuid.');
+}
+
+const SKILL_NAMES = ['farming','mining','combat','foraging','fishing','enchanting','alchemy','carpentry','runecrafting','social','taming','hunting'];
+const showErr = (e) => { content.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; };
+
+// ---- static resources (Hypixel public endpoints, keyless) ----
+let RES = null;
+async function resources() {
+    if (RES) return RES;
+    const [sk, it, col] = await Promise.all([
+        j('https://api.hypixel.net/v2/resources/skyblock/skills'),
+        j('https://api.hypixel.net/v2/resources/skyblock/items'),
+        j('https://api.hypixel.net/v2/resources/skyblock/collections'),
+    ]);
+    await coverP; await vtexP; await legP;
+    const items = {}; for (const x of it.items) items[x.id] = x;
+    RES = { skills: sk.skills, items, collections: col.collections };
+    return RES;
+}
+function levelFrom(xp, totals, maxLevel) { // totals[i] = total xp for level i+1
+    let lvl = 0; for (let i = 0; i < totals.length && i < maxLevel; i++) { if (xp >= totals[i]) lvl = i + 1; else break; }
+    if (lvl >= maxLevel) return { lvl, frac: 0, max: true };
+    const lo = lvl ? totals[lvl - 1] : 0, hi = totals[lvl];
+    return { lvl, frac: (xp - lo) / (hi - lo), max: false };
+}
+const lvlStr = (r) => (r.max ? r.lvl : (r.lvl + r.frac).toFixed(2));
+// Catacombs/class XP table (increments, levels 1-50; total 569,809,640 verified by sum). Past 50: +200M per level.
+const CATA_INC = [50,75,110,160,230,330,470,670,950,1340,1890,2665,3760,5260,7380,10300,14400,20000,27600,38000,52500,71500,97000,132000,180000,243000,328000,445000,600000,800000,1065000,1410000,1900000,2500000,3300000,4300000,5600000,7200000,9200000,12000000,15000000,19000000,24000000,30000000,38000000,48000000,60000000,75000000,93000000,116250000];
+const CATA_TOT = (() => { let s = 0; return CATA_INC.map((x) => (s += x)); })();
+function cataLevel(xp) {
+    if (xp >= CATA_TOT[49]) { const extra = Math.floor((xp - CATA_TOT[49]) / 2e8); return { lvl: 50 + extra, frac: ((xp - CATA_TOT[49]) % 2e8) / 2e8, max: false }; }
+    return levelFrom(xp, CATA_TOT, 50);
+}
+// Slayer XP thresholds. Sources: NEU-REPO constants/leveling.json (all types) and the wiki Slayer page (wolf L1-4 = 10/30/250/1500 matches NEU).
+// CONFLICT: wiki shows spider L2 = 25, NEU says 15; 25 is used. Enderman/blaze come from NEU only (wiki cells are blank).
+const SLAYER_BOSS_XP = { default: [5,25,100,500,1500], vampire: [10,25,60,120,150] }; // XP granted per boss kill, tiers I-V
+const TIER_R = ['I','II','III','IV','V'];
+function slayerTip(k, b) {
+    const T = SLAYER_TABLE[k], xp = b?.xp || 0, lvl = slayerLevel(k, xp), per = SLAYER_BOSS_XP[k] || SLAYER_BOSS_XP.default;
+    let h = '<div style="color:#fa0;font-weight:700">' + esc(k[0].toUpperCase() + k.slice(1)) + ' Slayer ' + lvl + (lvl >= T.length ? ' (max)' : '') + '</div>';
+    if (lvl < T.length) {
+        const lo = lvl ? T[lvl - 1] : 0, hi = T[lvl], need = hi - xp;
+        h += '<div style="color:#aaa">Level <span style="color:#fff">' + lvl + '</span> &rarr; <span style="color:#fff">' + (lvl + 1) + '</span></div>' +
+            '<div style="color:#aaa">Progress: <span style="color:#ff5">' + num(xp - lo) + '</span>/<span style="color:#5f5">' + num(hi - lo) + '</span> XP <span style="color:#55f">(' + (((xp - lo) / (hi - lo)) * 100).toFixed(1) + '%)</span></div>' +
+            '<div style="color:#aaa">' + num(need) + ' XP to go. Bosses needed:</div>' + per.map((p, i) => '<div style="color:#fff">Tier ' + TIER_R[i] + ' (+' + p + ' XP): ' + Math.ceil(need / p).toLocaleString() + '</div>').join('');
+    }
+    h += '<div style="color:#aaa">Total XP: <span style="color:#fff">' + num(xp) + '</span></div>';
+    const kills = []; for (let t = 0; t < 5; t++) { const kk = b?.['boss_kills_tier_' + t]; if (kk !== undefined) kills.push('T' + TIER_R[t] + ' ' + kk); }
+    if (kills.length) h += '<div style="color:#aaa">Boss kills: <span style="color:#fff">' + kills.join(' / ') + '</span></div>';
+    return h;
+}
+const SLAYER_TABLE = {
+    zombie: [5,15,200,1000,5000,20000,100000,400000,1000000],
+    spider: [5,25,200,1000,5000,20000,100000,400000,1000000],
+    wolf: [10,30,250,1500,5000,20000,100000,400000,1000000],
+    enderman: [10,30,250,1500,5000,20000,100000,400000,1000000],
+    blaze: [10,30,250,1500,5000,20000,100000,400000,1000000],
+    vampire: [20,75,240,840,2400],
+};
+const slayerLevel = (k, xp) => SLAYER_TABLE[k].filter((t) => xp >= t).length;
+const SLAYER_KEYS = ['zombie','spider','wolf','enderman','blaze','vampire'];
+const CLASS_ICON = { healer:'item/potion', mage:'item/blaze_rod', berserk:'item/iron_sword', archer:'item/bow', tank:'item/iron_chestplate' };
+
+// ---- items: lore, icons, tooltip ----
+const COLORS = {0:'#000',1:'#00a',2:'#0a0',3:'#0aa',4:'#a00',5:'#a0a',6:'#fa0',7:'#aaa',8:'#555',9:'#55f',a:'#5f5',b:'#5ff',c:'#f55',d:'#f5f',e:'#ff5',f:'#fff'};
+let ENCH = {}; fetch('enchmax.json').then((r) => r.json()).then((d) => { for (const [k, v] of Object.entries(d)) ENCH[k.toLowerCase()] = v; }).catch(() => {});
+const RN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
+// Enchant colouring: max levels from the wiki Enchantments page (per-enchant level tables); ultimates are assumed max V (One For All I), unverified.
+// Colour rule confirmed by the user (2:21 AM): max level = rainbow, one below max = gold (only when max >= 5), anything else keeps the game colour. Ultimate max levels are still assumed V.
+function enchLore(l) {
+    return l.replace(/(\u00a7[9d])((?:\u00a7l)*)([A-Z][A-Za-z'\-]*(?: [A-Z]?[A-Za-z'\-]+){0,3}) (VIII|VII|VI|IV|IX|III|II|V|X|I)(?=\u00a7|,|$|\s)/g, (m, c, b, name, rn) => {
+        const lv = RN[rn]; const ult = c === '\u00a7d' && b.includes('\u00a7l'); const key = name.replace(/^Ultimate /, '').toLowerCase();
+        const max = ult ? (key === 'one for all' ? 1 : 5) : ENCH[key]; if (!max) return m;
+        const txt = name + ' ' + rn;
+        if (lv >= max) return '\u00a7z' + txt + '\u00a7r' + c; if (lv === max - 1 && max >= 5) return '\u00a76' + b + txt + '\u00a7r' + c; return m;
+    });
+}
+function mc(s) { // section-sign formatting to html
+    let out = '', open = false, style = '';
+    const parts = String(s ?? '').split('\u00a7');
+    out += esc(parts[0]);
+    for (let i = 1; i < parts.length; i++) {
+        const c = parts[i][0] || '', rest = parts[i].slice(1);
+        if (COLORS[c]) { style = 'color:' + COLORS[c]; }
+        else if (c === 'l') style += ';font-weight:700'; else if (c === 'o') style += ';font-style:italic';
+        else if (c === 'n') style += ';text-decoration:underline'; else if (c === 'm') style += ';text-decoration:line-through';
+        else if (c === 'r') style = '';
+        else if (c === 'z') style = 'background:linear-gradient(90deg,#f55,#fa0,#ff5,#5f5,#5ff,#55f,#f5f);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:700';
+        out += (rest ? '<span style="' + style + '">' + esc(rest) + '</span>' : '');
+    }
+    return out;
+}
+const REG = new Map(); let regN = 0;
+const skinUrl = (b64) => { try { const u = JSON.parse(atob(b64)).textures.SKIN.url; return u.replace('http://', 'https://'); } catch { return null; } };
+const MATFIX = { SULPHUR:'GUNPOWDER', EXP_BOTTLE:'EXPERIENCE_BOTTLE', RAW_FISH:'COD', RAW_CHICKEN:'CHICKEN', RAW_BEEF:'BEEF', MUSHROOM_SOUP:'MUSHROOM_STEW', WATCH:'CLOCK', FIREBALL:'FIRE_CHARGE', SPECKLED_MELON:'GLISTERING_MELON_SLICE', EYE_OF_ENDER:'ENDER_EYE', NETHER_STALK:'NETHER_WART', LEATHER_CHESTPLATE:'LEATHER_CHESTPLATE' };
+const VTEX = new Set(); // every vanilla 1.21.4 texture path, so we know which legacy material names do not resolve
+const vtexP = fetch('mctex.json').then((r) => r.json()).then((l) => l.forEach((x) => VTEX.add(x))).catch(() => {});
+const resolvable = (mat) => { const f = matFile(mat); return ['item/' + f, 'block/' + f, 'block/' + f + '_front', 'block/' + f + '_side', 'block/' + f + '_top'].some((c) => VTEX.has(c) || COVER.has(c + '.png')); };
+// Blocks with no flat item texture (stairs, fences, chests...) fall back to their base block texture. These are approximations of the in-game 3D model.
+const BLOCK_ALT = { chest: 'barrel_side', trapped_chest: 'barrel_side', ender_chest: 'obsidian', redstone_lamp: 'redstone_lamp', redstone_lamp_off: 'redstone_lamp', empty_map: 'filled_map', piston_base: 'piston_side', iron_plate: 'heavy_weighted_pressure_plate', sticky_piston: 'piston_top_sticky' };
+function altNames(f) {
+    const out = []; if (BLOCK_ALT[f]) out.push('block/' + BLOCK_ALT[f], 'item/' + BLOCK_ALT[f]);
+    const base = f.replace(/_(stairs|fence_gate|fence|wall|slab|button|pressure_plate|trapdoor|door|sign|step|carpet|banner)$/, '');
+    if (/_carpet$|_banner$/.test(f)) out.push('block/' + base + '_wool'); if (f === 'light_weighted_pressure_plate') out.push('block/gold_block'); if (f === 'heavy_weighted_pressure_plate') out.push('block/iron_block'); if (/_spawn_egg$/.test(f)) out.push('item/spawn_egg'); if (f === 'spawn_egg') out.push('item/spawn_egg');
+    for (const b of [f, base, base + '_planks', base + '_block', base + 's', f.replace(/^cobblestone$/, 'cobblestone')]) out.push('block/' + b, 'item/' + b, 'block/' + b + '_top', 'block/' + b + '_side');
+    return out;
+}
+const LEGACY = {}; const legP = fetch('legacy.json').then((r) => r.json()).then((o) => Object.assign(LEGACY, o)).catch(() => {});
+function matFile(m) { let x = LEGACY[m] || m; x = x.replace(/^GOLD_(SWORD|PICKAXE|AXE|HOE|HELMET|CHESTPLATE|LEGGINGS|BOOTS)$/, 'GOLDEN_$1').replace(/^WOOD_(SWORD|PICKAXE|AXE|HOE)$/, 'WOODEN_$1'); for (const [a, b] of Object.entries(MATFIX)) if (x.startsWith(a) || x === a) x = x.replace(a, b); return x.toLowerCase(); }
+function initials(it) {
+    const nm = String(it.tag?.display?.Name || it.tag?.ExtraAttributes?.id || '?').replace(/\u00a7./g, '').replace(/[^A-Za-z0-9 _]/g, '').trim();
+    const w = nm.split(/[ _]+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : nm.slice(0, 2)).toUpperCase();
+}
+// Texture sources. HPACK = Hypixel's official SkyBlock resource pack as hosted in SkyCrypt's public repo.
+// CUSTOM_PACK: set to a folder (e.g. 'packs/custom/assets/minecraft/textures/') after baking a resource pack into the site; tried before vanilla.
+const HPACK = 'https://raw.githubusercontent.com/SkyCryptWebsite/SkyCrypt-Backend/HEAD/assets/resourcepacks/Hypixel_Pack/assets/hypixel_skyblock/textures/';
+const CUSTOM_PACK = null;
+const COFL_ICON = 'https://sky.coflnet.com/static/icon/';
+const NEU_SKINNAME = {}; // skin item id -> display name from NEU
+const NEU_SKIN = {}; // item id -> skull texture value from the NEU repo
+const NEU_MODEL = {}; // item id -> ItemModel from the NEU item repo, for items whose NBT carries no model component
+const NEU = 'https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items/';
+async function neuModels(lists) {
+    const need = new Set();
+    for (const l of lists) for (const it of l) { if (!it || it.components?.['minecraft:item_model'] || it.tag?.SkullOwner) continue; const id = it.tag?.ExtraAttributes?.id; const meta = RES.items[id]; if (id && !(id in NEU_MODEL) && (!meta || meta.material === 'PAPER' || meta.category === 'DRILL' || (meta.material !== 'SKULL_ITEM' && !resolvable(meta.material)) || (meta.material === 'SKULL_ITEM' && !meta.skin))) need.add(id); }
+    await Promise.all([...need].map(async (id) => { NEU_MODEL[id] = ''; try { const r = await fetch(NEU + id.replace(':', '-') + '.json'); if (!r.ok) return; const nj = await r.json(); const m = nj.nbttag?.match(/ItemModel:"([^"]+)"/); if (m) NEU_MODEL[id] = m[1]; const sk = nj.nbttag?.match(/textures:\[0:\{[^}]*?Value:\"([^"]+)\"/); if (sk) NEU_SKIN[id] = sk[1]; } catch {} }));
+}
+// Cosmetic skin on an item or pet (petInfo.skin -> PET_SKIN_<x>, other items store the skin item id in ExtraAttributes.skin)
+function itemSkin(it) {
+    const ea = it?.tag?.ExtraAttributes; if (!ea) return null;
+    let raw = ''; let pet = false;
+    if (ea.id === 'PET' && ea.petInfo) { try { const pi = typeof ea.petInfo === 'string' ? JSON.parse(ea.petInfo) : ea.petInfo; if (pi.skin) { raw = pi.skin; pet = true; } } catch { } }
+    else if (typeof ea.skin === 'string' && ea.skin) raw = ea.skin;
+    if (!raw) return null;
+    const id = pet ? 'PET_SKIN_' + raw : raw;
+    const nm = NEU_SKINNAME[id] ? strip(NEU_SKINNAME[id]).replace(/ (Pet )?Skin$/, '') : prettyKey(raw.toLowerCase());
+    return { id, name: nm };
+}
+const LEATHER_DEFAULT = 0xA06540;
+function imgTag(cands, extra) { return '<img src="' + cands[0] + '" data-c="' + cands.slice(1).join('|') + '" data-ini="' + esc(extra.ini) + '" data-col="' + esc(extra.col) + '" data-id="' + esc(extra.id || '') + '" onerror="imgFb(this)" alt="">'; }
+const isGlint = (it) => { const ea = it.tag?.ExtraAttributes || {}; const id = ea.id || ''; return !!(Object.keys(ea.enchantments || {}).length || it.tag?.ench || it.tag?.Enchantments || RES.items[id]?.glowing || /^ENCHANTED_/.test(id) || id === 'ENCHANTMENT_BOOK'); };
+const visual = (it) => { const h = visual0(it); return isGlint(it) ? '<span class="gl">' + h + '</span>' : h; };
+function visual0(it) {
+    const ea = it.tag?.ExtraAttributes || {}; const meta = RES.items[ea.id];
+    let skin = null;
+    const tex = it.tag?.SkullOwner?.Properties?.textures?.[0]?.Value; if (tex) skin = skinUrl(tex);
+    const sk = itemSkin(it); if (!skin && sk) { if (NEU_SKIN[sk.id]) skin = skinUrl(NEU_SKIN[sk.id]); else if (!(sk.id in NEU_SKIN)) petSkinQ(sk.id); }
+    if (!skin && ea.id === 'PET') { try { const pi = JSON.parse(ea.petInfo); const k = pi.type + ';' + NW_TIERS.indexOf(pi.tier); if (NEU_SKIN[k]) skin = skinUrl(NEU_SKIN[k]); else petSkinQ(k); } catch {} }
+    if (!skin && meta?.skin?.value) skin = skinUrl(meta.skin.value);
+    if (!skin && NEU_SKIN[ea.id]) skin = skinUrl(NEU_SKIN[ea.id]);
+    if (skin) return '<div class="skull" style="background-image:url(' + skin + ')"><i class="hat" style="background-image:url(' + skin + ')"></i></div>';
+    const itemId = ea.id || '?'; const nm = String(it.tag?.display?.Name || ''); const c = nm.match(/\u00a7([0-9a-f])/); const col = COLORS[c ? c[1] : '7']; const ini = initials(it);
+    const model = it.components?.['minecraft:item_model'] || NEU_MODEL[ea.id] || '';
+    const bm = meta?.material && meta.material !== 'SKULL_ITEM' && meta.material !== 'PAPER' ? matFile(meta.material) : null;
+    const userPackWins = bm && meta.category !== 'DRILL' && (COVER.has('item/' + bm + '.png') || COVER.has('block/' + bm + '.png')); // his PvP pack beats the SkyBlock pack wherever it has the base item
+    if (meta?.category === 'DRILL' && model.startsWith('hypixel_skyblock:')) { // drills are two-layer composite models in the SkyBlock pack: head (static frame) under handle
+        const base = HPACK + model.slice(17); const fb = bm ? texUrl('item/' + bm) : '';
+        return '<div class="cmp" data-id="' + esc(itemId) + '"><img class="cmp-h" src="' + base + '_head.png" alt="" onerror="this.remove()"><img src="' + base + '_handle.png" alt="" onerror="this.remove()"></div>';
+    }
+    if (model.startsWith('hypixel_skyblock:') && !userPackWins) { // Hypixel pack first, then the base vanilla texture if the pack file is missing
+        const bf = bm ? bm : null; const vc = bf ? ['item/' + bf, 'block/' + bf, 'block/' + bf + '_front', 'block/' + bf + '_side', 'block/' + bf + '_top', ...altNames(bf)].map(texUrl) : [];
+        return imgTag([HPACK + model.slice(17) + '.png', ...vc], { ini, col, id: itemId });
+    }
+    const HEADS = { 'minecraft:skeleton_skull': ['skeleton/skeleton', 1], 'minecraft:wither_skeleton_skull': ['skeleton/wither_skeleton', 1], 'minecraft:creeper_head': ['creeper/creeper', 1], 'minecraft:zombie_head': ['zombie/zombie', 0] };
+    if (HEADS[model]) return '<div class="skull" style="background-image:url(' + TEX + 'entity/' + HEADS[model][0] + '.png);' + (HEADS[model][1] ? 'background-size:256px 128px;background-position:-32px -32px' : '') + '"></div>';
+    let mat = userPackWins ? meta.material : model.startsWith('minecraft:') && !/player_head|skull/.test(model) ? model.slice(10).toUpperCase() : null;
+    if (!mat && meta?.material && meta.material !== 'SKULL_ITEM' && meta.material !== 'PAPER') mat = meta.material;
+    if (!mat && meta?.material === 'PAPER' && itemId !== '?') return imgTag([COFL_ICON + encodeURIComponent(itemId), texUrl('item/paper')], { ini, col, id: itemId }); // items.paper is Hypixel's placeholder material, not the real look
+    if (!mat && meta?.material === 'PAPER') mat = 'PAPER'; // genuine paper items with no custom model
+    if (!mat && itemId !== '?') return imgTag([COFL_ICON + encodeURIComponent(itemId)], { ini, col, id: itemId }); // last resort: SkyCofl's icon for the item id (third party)
+    if (!mat) return '<span class="ph" data-id="' + esc(itemId) + '" style="color:' + col + ';font-weight:700">' + esc(ini) + '</span>';
+    const f = matFile(mat);
+    const cands = ['item/' + f, 'block/' + f, 'block/' + f + '_front', 'block/' + f + '_side', 'block/' + f + '_top', ...altNames(f)].map(texUrl);
+    const img = imgTag(cands, { ini, col, id: itemId });
+    if (/^leather_(helmet|chestplate|leggings|boots)$/.test(f)) { // dyed armor: tint base layer, overlay stays untinted
+        const dye = it.tag?.display?.color ?? (meta?.color ? meta.color.split(',').reduce((a2, v) => a2 * 256 + (+v), 0) : LEATHER_DEFAULT);
+        const hex = '#' + (dye & 0xffffff).toString(16).padStart(6, '0');
+        const u = texUrl('item/' + f), o = texUrl('item/' + f + '_overlay');
+        return '<div class="dye" title="' + hex + '"><img src="' + u + '" alt=""><div class="tint" style="background:' + hex + ';-webkit-mask-image:url(' + u + ');mask-image:url(' + u + ')"></div><img class="ov" src="' + o + '" alt=""></div>';
+    }
+    return img;
+}
+window.imgFb = (im) => {
+    const rest = (im.dataset.c || '').split('|').filter(Boolean);
+    if (rest.length) { im.dataset.c = rest.slice(1).join('|'); im.src = rest[0]; return; }
+    im.replaceWith(Object.assign(document.createElement('span'), { className: 'ph', textContent: im.dataset.ini || '?', title: im.dataset.id || '', style: 'color:' + (im.dataset.col || '#aaa') + ';font-weight:700' }));
+};
+function slotHtml(it) {
+    if (!it) return '<div class="slot"></div>';
+    const id = ++regN; REG.set(id, it);
+    const c = it.Count > 1 ? '<span class="cnt">' + it.Count + '</span>' : '';
+    return '<div class="slot has" data-r="' + id + '">' + visual(it) + c + '</div>';
+}
+const gridHtml = (arr, wide) => '<div class="grid' + (wide ? ' wide' : '') + '">' + arr.map(slotHtml).join('') + '</div>';
+const NEUC = {}; // NEU-REPO item json cache: id -> item or null
+const neuIdOf = (bz) => { const m = /^ENCHANTMENT_(.+)_(\d+)$/.exec(bz); return m ? m[1] + ';' + m[2] : bz; };
+function neuGet(bz) { const k = neuIdOf(bz); if (k in NEUC) return NEUC[k]; if (!NEUC['?' + k]) { NEUC['?' + k] = 1; fetch('https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items/' + encodeURIComponent(k.replace(/:/g, '-')) + '.json').then((r) => r.ok ? r.json() : null).catch(() => null).then((d) => { NEUC[k] = d; const el = document.getElementById('bzlore'); if (el && STATE?.bz?.path?.[2] === bz) el.innerHTML = nidTip(bz, true); if (HOVER_NID === bz) showNid(bz); }); } return undefined; }
+let HOVER_NID = null, LAST_ME = null;
+function nidTip(bz, lorOnly) {
+    const d = neuGet(bz); const p = STATE?.bazaar?.products?.[bz];
+    const price = p ? '<div style="margin-top:6px;color:#aaa">Buy instantly: <span style="color:#fa0">' + bzPrice(p.buy_summary?.[0]?.pricePerUnit) + '</span> &middot; Sell instantly: <span style="color:#fa0">' + bzPrice(p.sell_summary?.[0]?.pricePerUnit) + '</span></div>' : '';
+    if (d === undefined) return '<div>' + esc(prettyName(bz)) + '</div><div style="color:#aaa">Loading lore...</div>' + (lorOnly ? '' : price);
+    if (!d) return '<div>' + esc(prettyName(bz)) + '</div><div style="color:#aaa">No lore in the NEU item repo for this product.</div>' + (lorOnly ? '' : price);
+    return '<div>' + mc(d.displayname || '') + '</div>' + (d.lore || []).map((l) => '<div>' + mc(enchLore(l)) + '</div>').join('') + (lorOnly ? '' : price);
+}
+function showNid(bz) { if (!LAST_ME) return; tt.innerHTML = nidTip(bz); tt.style.display = 'block'; posTt(LAST_ME); }
+function posTt(e) { const w = tt.offsetWidth, h = tt.offsetHeight; tt.style.left = Math.min(e.clientX + 14, innerWidth - w - 8) + 'px'; tt.style.top = Math.max(8, Math.min(e.clientY + 14, innerHeight - h - 8)) + 'px'; }
+const tt = document.createElement('div'); tt.className = 'tt'; tt.style.display = 'none'; document.body.appendChild(tt);
+const hoverAt = (e) => {
+    LAST_ME = e; const nd = e.target.closest?.('[data-nid]:not(#bzlore *)');
+    if (nd && !e.target.closest('[data-tip],[data-r]')) { HOVER_NID = nd.dataset.nid; showNid(HOVER_NID); return; } HOVER_NID = null;
+    const tp = e.target.closest?.('[data-tip]');
+    const s = tp ? null : e.target.closest?.('[data-r]');
+    if (!s && !tp) { tt.style.display = 'none'; return; }
+    const it = s ? REG.get(Number(s.dataset.r)) : null; if (!it && !tp) return;
+    HOVER_AH = !!it?.__foot; const d = it?.tag?.display || {};
+    if (tp) tt.innerHTML = tp.dataset.tip; else tt.innerHTML = '<div>' + mc(d.Name || '?') + '</div>' + (d.Lore || []).map((l) => '<div>' + mc(enchLore(l)) + '</div>').join('') + skinLine(it) + (it.__foot ? it.__foot().map((l) => '<div>' + mc(l) + '</div>').join('') : '') + (d.color !== undefined ? '<div style="color:#aaa">Color: #' + (d.color & 0xffffff).toString(16).padStart(6, '0').toUpperCase() + '</div>' : '');
+    tt.style.display = 'block';
+    const w = tt.offsetWidth, h = tt.offsetHeight;
+    tt.style.left = Math.min(e.clientX + 14, innerWidth - w - 8) + 'px';
+    tt.style.top = Math.max(8, Math.min(e.clientY + 14, innerHeight - h - 8)) + 'px';
+};
+function skinLine(it) { const sk = itemSkin(it); if (!sk) return ''; if ((it.tag.display?.Lore || []).some((l) => /Skin:/.test(l))) return ''; if (!(sk.id in NEU_SKIN)) petSkinQ(sk.id); return '<div>' + mc('\u00a77Skin: \u00a7d' + sk.name) + '</div>'; }
+document.addEventListener('mousemove', hoverAt);
+// touch: tap shows the same tooltip, tapping elsewhere or scrolling hides it
+document.addEventListener('click', (e) => { if (matchMedia('(hover: none)').matches) hoverAt(e); });
+document.addEventListener('scroll', () => { if (matchMedia('(hover: none)').matches) tt.style.display = 'none'; }, { passive: true });
+
+
+const strip = (t) => String(t ?? '').replace(/\u00a7./g, '');
+const num = (n) => Math.round(n).toLocaleString();
+function progressTip(title, xp, totals, maxLevel, r, unlocks, extra) {
+    let h = '<div style="color:#fa0;font-weight:700">' + esc(title) + '</div>';
+    if (r.max) h += '<div style="color:#5f5">Level ' + r.lvl + ' (max)</div>';
+    else {
+        const lo = r.lvl ? totals[r.lvl - 1] : 0, hi = totals[r.lvl];
+        h += '<div style="color:#aaa">Level <span style="color:#fff">' + r.lvl + '</span> &rarr; <span style="color:#fff">' + (r.lvl + 1) + '</span></div>' +
+            '<div style="color:#aaa">Progress: <span style="color:#ff5">' + num(xp - lo) + '</span>/<span style="color:#5f5">' + num(hi - lo) + '</span> XP <span style="color:#55f">(' + (r.frac * 100).toFixed(1) + '%)</span></div>' +
+            '<div style="color:#aaa">Total XP to level ' + (r.lvl + 1) + ': <span style="color:#fff">' + num(hi) + '</span> (' + num(hi - xp) + ' to go)</div>';
+    }
+    h += '<div style="color:#aaa">Total XP: <span style="color:#fff">' + num(xp) + '</span></div>' + (extra || '');
+    if (unlocks && unlocks.length && !r.max) h += '<div style="color:#aaa;margin-top:4px">Level ' + (r.lvl + 1) + ' rewards:</div>' + unlocks.map((u) => '<div style="color:#fff">' + esc(strip(u)) + '</div>').join('');
+    return h;
+}
+
+function cataTip(name, xp) {
+    const r = cataLevel(xp);
+    const totals = r.lvl >= 50 ? CATA_TOT.concat(Array.from({ length: Math.max(0, r.lvl - 49) + 1 }, (_, i) => CATA_TOT[49] + 2e8 * (i + 1))) : CATA_TOT;
+    return progressTip(name + ' ' + lvlStr(r), xp, totals, 9999, r.lvl >= 50 ? { ...r, max: false } : r, null);
+}
+let STATE = null; // current player's decoded data for tabs
+const TABS = [
+    ['overview', 'Overview', 'item/diamond_sword'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
+    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'],
+];
+const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
+
+async function dec(blob) { try { return await decodeInventory(blob); } catch (e) { console.warn(e); return []; } }
+
+async function loadPlayer(ign, wantProfile, silent, cmp) {
+    const key = getKey();
+    if (!silent) content.innerHTML = '<p class="empty">Loading ' + esc(ign) + '...</p>';
+    const { uuid, name: realName } = await resolveIgn(ign);
+    ign = realName;
+    const [res, bazaar, profiles] = await Promise.all([
+        resources(),
+        j('https://api.hypixel.net/v2/skyblock/bazaar'),
+        key ? j('https://api.hypixel.net/v2/skyblock/profiles?uuid=' + uuid, key) : j(WORKER + '/profiles?uuid=' + uuid),
+    ]);
+    if (!profiles.profiles && cmp) throw new Error('No SkyBlock profiles found for ' + ign + ' (or the profile API is unavailable)');
+    if (!profiles.profiles) { content.innerHTML = '<p class="empty">This player has no SkyBlock profiles, or their profile data could not be loaded.</p>'; return; }
+    const p = profiles.profiles.find((x) => x.cute_name === wantProfile) || profiles.profiles.find((x) => x.selected) || profiles.profiles[0];
+    const me = p.members[uuid]; if (!me) throw new Error('Member not found in profile');
+    const inv = me.inventory || {};
+    const [armor, equip, main, ender, talis, potion, quiver, vault] = await Promise.all([
+        dec(inv.inv_armor), dec(inv.equipment_contents), dec(inv.inv_contents), dec(inv.ender_chest_contents),
+        dec(inv.bag_contents?.talisman_bag), dec(inv.bag_contents?.potion_bag), dec(inv.bag_contents?.quiver), dec(inv.personal_vault_contents),
+    ]);
+    const bpKeys = Object.keys(inv.backpack_contents || {});
+    const bps = await Promise.all(bpKeys.map(async (k) => ({ k, items: await dec(inv.backpack_contents[k]), icon: (await dec(inv.backpack_icons?.[k]))[0] })));
+    const lo = me.loadout || {}, ward = {}, eqs = {};
+    await Promise.all(Object.entries(lo.armor || {}).filter(([k]) => /^\d+$/.test(k)).map(async ([k, v]) => { ward[k] = await Promise.all(['HELMET', 'CHESTPLATE', 'LEGGINGS', 'BOOTS'].map(async (pc) => v[pc] ? (await dec(v[pc]))[0] || null : null)); }));
+    await Promise.all(Object.entries(lo.equipment || {}).filter(([k]) => /^\d+$/.test(k)).map(async ([k, v]) => { eqs[k] = await Promise.all([1, 2, 3, 4].map(async (n) => v['EQUIPMENT_SLOT_' + n] ? (await dec(v['EQUIPMENT_SLOT_' + n]))[0] || null : null)); }));
+    const shardData = await attrShards(); await Promise.all([recP, lbP]);
+    const [sbag, fbag] = await Promise.all([dec(inv.bag_contents?.sacks_bag), dec(inv.bag_contents?.fishing_bag)]);
+    // Museum (skyhelper-networth parseItems.js): decode every non-borrowed donated item plus the special items
+    let museum = [], museumErr = null, museumKeys = null, museumVal = null;
+    try { const mj = await (key ? j('https://api.hypixel.net/v2/skyblock/museum?profile=' + p.profile_id, key) : j(WORKER + '/museum?profile=' + p.profile_id)); const mm = mj?.members?.[uuid]; if (mm) { museumKeys = Object.keys(mm.items || {}); museumVal = mm.value; const blobs = [...Object.values(mm.items || {}).filter((x) => !x.borrowing).map((x) => x.items), ...(mm.special || []).map((x) => x.items)]; museum = (await Promise.all(blobs.map((b) => dec(b)))).flat().filter(Boolean); } else museumErr = 'no museum data for this profile member (museum API off or empty)'; } catch (e) { museumErr = String(e.message || e); }
+    // New Year cake bags hold their cakes in an inner NBT blob: decode it into the list of cake years (as skyhelper-networth parseItems.js does)
+    for (const list of [armor, equip, main, ender, talis, potion, quiver, vault, fbag, ...bps.map((b) => b.items), ...Object.values(ward), ...Object.values(eqs)]) for (const it of (list || [])) { const cb = it?.tag?.ExtraAttributes?.new_year_cake_bag_data; if (!Array.isArray(cb)) continue; try { let b = ''; for (const x of cb) b += String.fromCharCode(x & 255); const inner = await decodeInventory({ data: btoa(b) }); it.tag.ExtraAttributes.new_year_cake_bag_years = inner.filter((c) => c?.id && c.tag?.ExtraAttributes?.new_years_cake).map((c) => c.tag.ExtraAttributes.new_years_cake); } catch (e) { console.warn(e); } }
+    await neuModels([...Object.values(ward), ...Object.values(eqs), armor, equip, main, ender, talis, potion, quiver, vault, ...bps.map((b) => b.items)]);
+    const oldState = STATE;
+    // Farming and hunting toolkits (skyhelper-networth helper/toolkits.js): stored items not currently in use, each entry is the item's ExtraAttributes
+    const kits = { fkit: [], hkit: [] };
+    for (const [key, tk] of [['fkit', me.garden_player_data?.farming_toolkit], ['hkit', me.foraging?.hunting_toolkit]]) {
+        if (!tk || typeof tk !== 'object' || !tk.IS_UNLOCKED) continue;
+        const inUse = tk.IN_USE && typeof tk.IN_USE === 'object' ? tk.IN_USE : {};
+        for (const [cat, list] of Object.entries(tk)) {
+            if (cat === 'IN_USE' || cat === 'IS_UNLOCKED' || !list || typeof list !== 'object') continue;
+            for (const [idx, ent] of Object.entries(list)) {
+                if (inUse[cat]?.[idx] === true || !ent || typeof ent.data !== 'string' || !ent.data) continue;
+                try { const ea = await decodeRawNbt(ent.data); if (ea && typeof ea.id === 'string' && ea.id) kits[key].push({ Count: 1, tag: { ExtraAttributes: ea, display: { Name: RES.items[ea.id]?.name || prettyKey(ea.id.toLowerCase()), Lore: [] } } }); } catch (e) { console.warn(e); }
+            }
+        }
+    }
+    const NEWS = { museum, museumErr, fkit: kits.fkit, hkit: kits.hkit, museumKeys, museumVal, sbag, fbag, ward, eqs, shardData, ign, uuid, p, me, bazaar, armor, equip, main, ender, talis, potion, quiver, vault, bps, profiles: profiles.profiles, tab: STATE?.ign === ign ? STATE.tab : 'overview', enderPage: 0, bpSel: 0 };
+    if (cmp) return NEWS; // compare view: hand back the loaded player without touching the page
+    STATE = NEWS;
+    if (silent && oldState) { for (const k of Object.keys(oldState)) if (!(k in STATE) && !['nw', '_ownAcc', 'musC'].includes(k)) STATE[k] = oldState[k]; STATE.tab = oldState.tab; }
+    { const tq = new URLSearchParams(location.search).get('tab'); if (tq) STATE.tab = tq; }
+    render();
+    if (new URLSearchParams(location.search).get('auditall')) { // test hook: one fake item per distinct vanilla material in the whole item repo
+        const seenM = new Set(), fake = [];
+        for (const [id, m] of Object.entries(RES.items)) { if (!m.material || m.material === 'SKULL_ITEM' || m.material === 'PAPER' || seenM.has(m.material)) continue; seenM.add(m.material); fake.push({ id: 1, Count: 1, tag: { ExtraAttributes: { id }, display: { Name: '\u00a7f' + m.material } } }); }
+        const dv = document.createElement('div'); dv.id = 'audit'; dv.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px;padding:10px'; dv.innerHTML = fake.map(slotHtml).join(''); document.body.appendChild(dv); window.__n = fake.length;
+    }
+    if (new URLSearchParams(location.search).get('audit')) { // test hook: render every item on the profile once
+        const all = [...Object.values(ward).flat(), ...Object.values(eqs).flat(), ...armor, ...equip, ...main, ...ender, ...talis, ...potion, ...quiver, ...vault, ...bps.flatMap((b) => b.items), ...bps.map((b) => b.icon)].filter(Boolean);
+        const seen = new Set(), uniq = all.filter((it) => { const k = (it.tag?.ExtraAttributes?.id || '?') + '|' + it.id + '|' + (it.Damage || 0); if (seen.has(k)) return false; seen.add(k); return true; });
+        const dv = document.createElement('div'); dv.id = 'audit'; dv.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px;padding:10px'; dv.innerHTML = uniq.map(slotHtml).join(''); document.body.appendChild(dv);
+    }
+    $('#stamp').textContent = 'Updated ' + new Date().toLocaleString();
+}
+
+// Re-render without replacing the text box being typed in, so phone keyboards keep focus and text (replacing the node closes the keyboard).
+function morphKeep(root, html, keepEl) {
+    const tmp = document.createElement('div'); tmp.innerHTML = html;
+    const nk = tmp.querySelector('#' + keepEl.id); if (!nk) return false;
+    const pathOf = (el, top) => { const path = []; for (let n = el; n !== top; n = n.parentNode) { if (!n || !n.parentNode) return null; path.push([...n.parentNode.childNodes].indexOf(n)); } return path.reverse(); };
+    const po = pathOf(keepEl, root), pn = pathOf(nk, tmp); if (!po || !pn || po.length !== pn.length) return false;
+    let o = root, n = tmp;
+    for (let d = 0; d < po.length; d++) {
+        const oc = [...o.childNodes], nc = [...n.childNodes]; const io = po[d], inn = pn[d];
+        if (!oc[io] || !nc[inn]) return false;
+        const before = nc.slice(0, inn), after = nc.slice(inn + 1);
+        oc.forEach((c, i) => { if (i !== io) c.remove(); });
+        const mid = oc[io];
+        before.forEach((c) => o.insertBefore(c, mid)); after.forEach((c) => o.appendChild(c));
+        o = mid; n = nc[inn];
+    }
+    return true;
+}
+function render() {
+    const s = STATE; const { p, me } = s; REG.clear(); regN = 0;
+    const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
+    let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
+    html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
+    html += ({ overview: tabOverview, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus }[s.tab])(s);
+    const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
+    if (keep && morphKeep(content, html, ae)) return;
+    content.innerHTML = html;
+    if (keep) { const el = document.getElementById(keep.id); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(keep.a, keep.b); } catch (e) { } } }
+}
+let RDT = null; function renderSoon() { clearTimeout(RDT); RDT = setTimeout(render, 200); }
+
+function tabOverview({ me }) {
+    let h = '';
+    const exp = me.player_data?.experience || {};
+    h += '<section><h3>' + icon('Skills') + 'Skills</h3><div class="statgrid">';
+    for (const k of SKILL_NAMES) {
+        const def = RES.skills[k.toUpperCase()]; const xp = exp['SKILL_' + k.toUpperCase()] || 0;
+        const r = def ? levelFrom(xp, def.levels.map((l) => l.totalExpRequired), def.maxLevel) : { lvl: '?', frac: 0, max: false };
+        const totals = def ? def.levels.map((l) => l.totalExpRequired) : [];
+        const tip = def ? progressTip(def.name + ' ' + lvlStr(r), xp, totals, def.maxLevel, r, def.levels[r.lvl]?.unlocks) : '';
+        h += '<div class="stat' + (r.max ? ' maxed' : '') + '" data-tip="' + esc(tip + (r.max ? '<div style="color:#fd5;margin-top:4px">Maxed at the current cap (' + def.maxLevel + ').' + CAP_NOTE[k] + '</div>' : '')) + '"><div class="k">' + icon(k) + k + '</div><div class="v">' + lvlStr(r) + '</div></div>';
+    }
+    h += '</div><p class="hint">Hover a skill for progress to the next level. Levels use Hypixel\'s live skill tables (max level per skill as the API reports it; bonus levels from skill upgrades, if any, are not included).</p></section>';
+    const bosses = me.slayer?.slayer_bosses || {};
+    h += '<section><h3>' + icon('Slayers') + 'Slayers</h3><div class="tblwrap"><table class="floors lt slayt"><thead><tr><th style="text-align:left">Boss</th><th>Lvl</th><th>XP</th><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>T5</th><th>Total kills</th></tr></thead><tbody>';
+    const slT = [0, 0, 0, 0, 0];
+    for (const k of SLAYER_KEYS) {
+        const b = bosses[k], nm = k[0].toUpperCase() + k.slice(1), lv = b ? slayerLevel(k, b.xp || 0) : 0, mx = lv >= SLAYER_TABLE[k].length;
+        if (!b) { h += '<tr data-tip="' + esc(slayerTip(k, null)) + '"><td style="text-align:left">' + icon(k) + nm + '</td><td>0</td><td colspan="7" style="color:var(--dim);text-align:left">not started</td></tr>'; continue; }
+        const ks = [0, 1, 2, 3, 4].map((t) => b['boss_kills_tier_' + t]); const extra = b.boss_kills_tier_5;
+        ks.forEach((v, t) => { slT[t] += v || 0; });
+        const tot = ks.reduce((x, v) => x + (v || 0), 0) + (extra || 0);
+        h += '<tr' + (mx ? ' class="maxed"' : '') + ' data-tip="' + esc(slayerTip(k, b)) + '"><td style="text-align:left">' + icon(k) + nm + '</td><td>' + lv + (mx ? ' \u2605' : '') + '</td><td>' + fmt(b.xp || 0) + '</td>' + ks.map((v) => '<td' + (v ? '' : ' style="color:var(--dim)"') + '>' + (v === undefined ? '-' : num(v)) + '</td>').join('') + '<td><b>' + num(tot) + '</b>' + (extra ? ' <span style="color:var(--dim)">(+' + num(extra) + ' T6)</span>' : '') + '</td></tr>';
+    }
+    h += '</tbody><tfoot><tr><td style="text-align:left"><b>All bosses</b></td><td></td><td></td>' + slT.map((v) => '<td><b>' + num(v) + '</b></td>').join('') + '<td><b>' + num(slT.reduce((x, v) => x + v, 0)) + '</b></td></tr></tfoot></table></div><p class="hint">Kills per tier from the API (boss_kills_tier_N). A dash means the API has no entry for that tier. Hover a row for level progress.</p></section>';
+    const dg = me.dungeons || {}; const ct = dg.dungeon_types?.catacombs || {}; const mc2 = dg.dungeon_types?.master_catacombs || {};
+    h += '<section><h3>' + icon('Dungeons') + 'Dungeons</h3><div class="statgrid">' +
+        '<div class="stat' + (cataLevel(ct.experience || 0).lvl >= 50 ? ' maxed' : '') + '" data-tip="' + esc(cataTip('Catacombs', ct.experience || 0)) + '"><div class="k">' + icon('Catacombs') + 'Catacombs</div><div class="v">' + lvlStr(cataLevel(ct.experience || 0)) + '</div></div>' +
+        '<div class="stat"><div class="k">' + icon('Secrets') + 'Secrets</div><div class="v">' + fmt(dg.secrets) + '</div></div></div>';
+    h += '<div class="subgrp">Classes' + (dg.selected_dungeon_class ? ' (selected: ' + esc(dg.selected_dungeon_class) + ')' : '') + '</div><div class="rows">';
+    for (const c of ['healer', 'mage', 'berserk', 'archer', 'tank']) {
+        const xp = dg.player_classes?.[c]?.experience || 0;
+        h += '<div class="row' + (cataLevel(xp).lvl >= 50 ? ' maxed' : '') + '" data-tip="' + esc(cataTip(c[0].toUpperCase() + c.slice(1), xp)) + '"><span class="name">' + tabIcon(CLASS_ICON[c]) + c + '</span><span class="val">' + lvlStr(cataLevel(xp)) + '</span><span class="detail">' + Math.round(xp).toLocaleString() + ' XP</span></div>';
+    }
+    h += '</div><div class="subgrp">Floor completions</div>';
+    const floors = (o, pre, n) => { const tc = o?.tier_completions || {}; return Array.from({ length: n }, (_, f) => tc[String(f + (pre === 'M' ? 1 : 0))]); };
+    const frow = (label, o, pre, n) => '<tr><th>' + label + '</th>' + floors(o, pre, n).map((v) => '<td class="' + (v ? '' : 'z') + '">' + (v ? v.toLocaleString() : '-') + '</td>').join('') + '<td class="tot">' + ((o?.tier_completions?.total) ?? '-') + '</td></tr>';
+    h += '<table class="floors"><thead><tr><th></th>' + Array.from({ length: 8 }, (_, f) => '<th>F' + f + '</th>').join('') + '<th>Total</th></tr></thead><tbody>' + frow('Normal', ct, 'F', 8) +
+        '</tbody></table><table class="floors"><thead><tr><th></th>' + Array.from({ length: 7 }, (_, f) => '<th>M' + (f + 1) + '</th>').join('') + '<th>Total</th></tr></thead><tbody>' + frow('Master', mc2, 'M', 7) + '</tbody></table></section>';
+    h += ovCrimson(me) + ovMiningForaging(me);
+    return h;
+}
+function tabArmor(s) {
+    // API order: armor boots->helmet; show helmet first
+    const a = [...s.armor].reverse();
+    const lo = s.me.loadout || {}, lds = lo.loadouts || {};
+    const petOf = (u) => { const pt = (s.me.pets_data?.pets || []).find((x) => x.uuid === u); return pt ? pt.tier + ' ' + pt.type : '-'; };
+    let h = '<section><h3>Armor</h3>' + gridHtml(a.length ? a : [null, null, null, null]) + '</section><section><h3>Equipment</h3>' + gridHtml(s.equip.length ? s.equip : [null, null, null, null]) + '<p class="hint">Hover any item for full lore.</p></section>';
+    const wk = Object.keys(s.ward).filter((k) => s.ward[k].some(Boolean)).sort((x, y) => x - y);
+    h += '<section><h3>Wardrobe</h3><p class="hint">Armor sets in the order the API stores them (helmet, chestplate, leggings, boots). Empty wardrobe slots are hidden.</p>' + wk.map((k) => '<div class="subgrp">Wardrobe slot ' + k + (String(lo.armor_equipped_set || lo.equipped_set || '') === k ? ' (equipped)' : '') + '</div>' + gridHtml(s.ward[k])).join('') + '</section>';
+    const ek = Object.keys(s.eqs).filter((k) => s.eqs[k].some(Boolean)).sort((x, y) => x - y);
+    h += '<section><h3>Equipment sets</h3><p class="hint">The four equipment slots of each set, as stored in the API (slots 1 to 4). Which slot is which equipment type is not labelled by the API.</p>' + ek.map((k) => '<div class="subgrp">Equipment set ' + k + (String(lo.equipment?.equipped_set ?? '') === k ? ' (equipped)' : '') + '</div>' + gridHtml(s.eqs[k])).join('') + '</section>';
+    const ld = Object.values(lds).filter((l) => l.armor_set_id || l.equipment_set_id).sort((x, y) => x.id - y.id);
+    if (ld.length) h += '<section><h3>Loadouts</h3><table class="floors lt"><thead><tr><th>Name</th><th>Wardrobe slot</th><th>Equipment set</th><th>Power</th><th>Pet</th></tr></thead><tbody>' + ld.map((l) => '<tr><td style="text-align:left">' + esc(l.name || 'Loadout ' + l.id) + '</td><td>' + (l.armor_set_id ?? '-') + '</td><td>' + (l.equipment_set_id ?? '-') + '</td><td>' + esc(l.power_stone || '-') + '</td><td>' + esc(l.pet ? petOf(l.pet) : '-') + '</td></tr>').join('') + '</tbody></table></section>';
+    return h;
+}
+function tabInv(s) {
+    const m = s.main; const hot = m.slice(0, 9), body = m.slice(9, 36);
+    return '<section><h3>Inventory</h3>' + gridHtml(body) + '<div class="subgrp">Hotbar</div>' + gridHtml(hot) + '</section>' +
+        (s.vault.length ? '<section><h3>Personal vault</h3>' + gridHtml(s.vault, true) + '</section>' : '') + (s.quiver.length ? '<section><h3>Quiver</h3>' + gridHtml(s.quiver) + '</section>' : '') +
+        (s.potion.length ? '<section><h3>Potion bag</h3>' + gridHtml(s.potion) + '</section>' : '');
+}
+function tabEnder(s) {
+    const pages = Math.max(1, Math.ceil(s.ender.length / 45)); const pg = Math.min(s.enderPage, pages - 1);
+    let h = '<section><h3>Ender Chest</h3><div class="picker">';
+    for (let i = 0; i < pages; i++) h += '<button class="tab' + (i === pg ? ' on' : '') + '" data-ep="' + i + '">Page ' + (i + 1) + '</button>';
+    return h + '</div>' + gridHtml(s.ender.slice(pg * 45, pg * 45 + 45)) + '</section>';
+}
+function tabBp(s) {
+    if (!s.bps.length) return '<p class="empty">No backpacks.</p>';
+    const sel = Math.min(s.bpSel, s.bps.length - 1);
+    let h = '<section><h3>Backpacks</h3><div class="picker">';
+    s.bps.forEach((b, i) => { h += '<div class="slot has' + (i === sel ? '' : '') + '" data-bp="' + i + '" style="cursor:pointer;' + (i === sel ? 'border-color:var(--accent)' : '') + '">' + (b.icon ? visual(b.icon) : '<span class="ph">' + (i + 1) + '</span>') + '</div>'; });
+    return h + '</div>' + gridHtml(s.bps[sel].items) + '<p class="hint">Click a backpack above to open it; hover items for lore.</p></section>';
+}
+
+// ---- pricing helpers: bazaar instant-buy, lowest BIN (lb.tricked.pro, third party), recipes from NEU-REPO (build-time recipes.json)
+const bzBuy = (s, id) => { const b = s.bazaar?.products?.[id]; const v = b?.buy_summary?.[0]?.pricePerUnit; return v == null ? null : v; };
+const bzIdOf = (id) => { const m = /^([A-Z_]+);(\d+)$/.exec(id); return m ? 'ENCHANTMENT_' + m[1] + '_' + m[2] : id; };
+const coins = (n) => n == null ? '-' : n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : Math.round(n).toLocaleString();
+function craftCost(s, id, free) { // cheapest of bazaar buy, lowest BIN, craft. free = set of ids counted as 0 (items he already owns, for the one upgrade step)
+    const memo = s._cc || (s._cc = new Map());
+    const go = (x, d) => {
+        if (free && free.has(x)) return { c: 0, ok: true };
+        const key = x + (free ? '|' + [...free].join(',') : ''); if (memo.has(key)) return memo.get(key);
+        let best = null, ok = true; const bz = bzBuy(s, bzIdOf(x)); if (bz != null) best = bz;
+        const bin = LB?.[x]; if (bin != null && (best == null || bin < best)) best = bin;
+        const r = REC?.recipes?.[x];
+        if (r && d < 9 && !(bz != null)) { let t = 0, all = true; for (const [a, n] of Object.entries(r.ing)) { const q = go(a, d + 1); if (q.c == null) all = false; else t += q.c * n; if (!q.ok) ok = false; } t /= (r.n || 1); if (all && (best == null || t < best)) best = t; if (!all && best == null) ok = false; }
+        const out = { c: best, ok: best != null && ok }; memo.set(key, out); return out;
+    };
+    return go(id, 0);
+}
+const ACC_MP = { COMMON: 3, UNCOMMON: 5, RARE: 8, EPIC: 12, LEGENDARY: 16, MYTHIC: 22, DIVINE: 28, SPECIAL: 3, VERY_SPECIAL: 5, ULTIMATE: 1 }; // wiki: hypixelskyblock.minecraft.wiki/w/Accessories
+const ACC_UP = { COMMON: 'UNCOMMON', UNCOMMON: 'RARE', RARE: 'EPIC', EPIC: 'LEGENDARY', LEGENDARY: 'MYTHIC' }; // MYTHIC, SPECIAL, VERY_SPECIAL: not recombobulated here
+const ENRICH_IDS = ['CRITICAL_CHANCE', 'CRITICAL_DAMAGE', 'DEFENSE', 'HEALTH', 'INTELLIGENCE', 'MAGIC_FIND', 'WALK_SPEED', 'STRENGTH', 'ATTACK_SPEED', 'FEROCITY', 'SEA_CREATURE_CHANCE'].map((x) => 'TALISMAN_ENRICHMENT_' + x);
+const unitPx = (s, id) => { const a = bzBuy(s, id), b = LB?.[id]; return a == null ? (b ?? null) : b == null ? a : Math.min(a, b); };
+const uniqueAcc = (s) => { const own = new Set(); for (const it of [...(s.talis || []), ...(s.main || []), ...(s.ender || [])]) { const id = it?.tag?.ExtraAttributes?.id; if (id && RES.items[id]?.category === 'ACCESSORY') own.add(id); } return own; };
+function ownedAccInfo(s) { const m = {}; for (const it of [...(s.talis || []), ...(s.main || []), ...(s.ender || [])]) { const ea = it?.tag?.ExtraAttributes, id = ea?.id; if (id && RES.items[id]?.category === 'ACCESSORY') { const t = RES.items[id].tier, r = ea.rarity_upgrades > 0 && ACC_UP[t] ? ACC_UP[t] : t; const mp = ACC_MP[r] ?? 0; if (!m[id] || mp > m[id].mp) m[id] = { mp, rar: r }; } } return m; }
+function accLists(s) {
+    const accs = Object.values(RES.items).filter((i) => i.category === 'ACCESSORY' && i.tier !== 'ADMIN'); const accSet = new Set(accs.map((a) => a.id));
+    const own = uniqueAcc(s); const pred = {}, succ = {};
+    for (const a of accs) { const r = REC?.recipes?.[a.id]; if (!r) continue; for (const ing of Object.keys(r.ing)) if (accSet.has(ing)) { (pred[a.id] ||= []).push(ing); (succ[ing] ||= []).push(a.id); } }
+    const ownedDesc = (id, seen = new Set()) => { for (const n of succ[id] || []) { if (seen.has(n)) continue; seen.add(n); if (own.has(n) || ownedDesc(n, seen)) return true; } return false; };
+    const rows = [];
+    for (const a of accs) {
+        if (own.has(a.id) || ownedDesc(a.id)) continue;
+        const ps = pred[a.id] || []; const ownedPred = ps.filter((p) => own.has(p));
+        if (ps.length && !ownedPred.length) continue; // only the next step of a family (or its base) is listed
+        const free = ownedPred.length ? new Set(ownedPred) : null; const cc = REC?.recipes?.[a.id] ? craftCost(s, a.id, free) : { c: null };
+        const ownInfo = s._ownAcc || (s._ownAcc = ownedAccInfo(s)); const rcPx = unitPx(s, 'RECOMBOBULATOR_3000'), enPx = Math.min(...ENRICH_IDS.map((x) => unitPx(s, x) ?? Infinity));
+        const up = ACC_UP[a.tier], finalR = up || a.tier, prevMp = ownedPred.length ? Math.max(...ownedPred.map((p) => ownInfo[p]?.mp ?? ACC_MP[RES.items[p]?.tier] ?? 0)) : 0;
+        const mpPlain = (ACC_MP[a.tier] ?? 0) - prevMp, mpRecomb = (ACC_MP[finalR] ?? 0) - prevMp, canEnrich = ['LEGENDARY', 'MYTHIC'].includes(finalR);
+        const extra = { enrichPlain: ['LEGENDARY', 'MYTHIC'].includes(a.tier) && enPx !== Infinity ? enPx : 0, recombPx: up && rcPx != null ? rcPx : null, enrichPx: canEnrich && enPx !== Infinity ? enPx : null, mpPlain, mpRecomb };
+        rows.push({ ...extra, id: a.id, name: strip(a.name), tier: a.tier, kind: ownedPred.length ? 'Upgrade' : 'New', from: ownedPred.map((p) => strip(RES.items[p]?.name || p)).join(', '), craft: cc.c, craftOk: cc.ok, bin: LB?.[a.id] ?? null, req: REC?.recipes?.[a.id]?.req || '' });
+    }
+    return { rows, ownN: own.size, succ };
+}
+const tbl = (head, body) => '<table class="floors lt"><thead><tr>' + head.map((x) => '<th>' + x + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table>';
+// ---- live AH listings per accessory (SkyCofl active BIN listings: carry tier + rarity_upgrades, so recombed listings are visible; lb.tricked.pro lowest BIN does not say)
+const AHL = {}; let ahBusy = false, ahT = 0;
+async function accAhLoad(tags) {
+    if (ahBusy) return; const todo = tags.filter((t) => !(t in AHL)); if (!todo.length) return; ahBusy = true;
+    let i = 0; const one = async () => { while (i < todo.length) { const t = todo[i++]; try { const r = await fetch(COFL + '/auctions/tag/' + encodeURIComponent(t) + '/active/bin'); if (!r.ok) throw 0; AHL[t] = (await r.json()).filter((a) => a.bin !== false && !a.highestBidAmount).map((a) => ({ price: a.startingBid, tier: a.tier, rc: Number(a.flatNbt?.rarity_upgrades || 0) > 0, en: !!a.flatNbt?.talisman_enrichment, uuid: a.uuid })); } catch { AHL[t] = null; } if (Date.now() - ahT > 1500 && STATE?.tab === 'acc') { ahT = Date.now(); render(); } } };
+    await Promise.all([one(), one(), one(), one(), one(), one()]); ahBusy = false; if (STATE?.tab === 'acc') render();
+}
+function tabAcc(s) {
+    const list = s.talis.filter(Boolean);
+    const ST = s.accSort = s.accSort || { k: 'default', d: 1 };
+    const accInfo = (it) => { const ea = it.tag?.ExtraAttributes || {}, m = RES.items[ea.id] || {}; const t = m.tier || 'COMMON'; const r = ea.rarity_upgrades > 0 && ACC_UP[t] ? ACC_UP[t] : t; return { name: strip(it.tag?.display?.Name || m.name || ea.id || ''), rar: ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC', 'DIVINE', 'SPECIAL', 'VERY_SPECIAL', 'ULTIMATE'].indexOf(r), mp: ACC_MP[r] ?? 0, price: unitPx(s, ea.id) ?? -1, reforge: String(ea.modifier || ''), recomb: ea.rarity_upgrades > 0 ? 1 : 0, enrich: String(ea.talisman_enrichment || ''), id: ea.id }; };
+    const SORTS = [['default', 'Bag order'], ['rarity', 'Rarity'], ['mp', 'Power'], ['price', 'Price'], ['name', 'Name'], ['reforge', 'Reforge'], ['recomb', 'Recombed'], ['enrich', 'Enrichment']];
+    let shown = s.talis;
+    if (ST.k !== 'default') { const arr = list.map((it) => ({ it, i: accInfo(it) })); const cmp = { rarity: (p, q) => p.i.rar - q.i.rar, mp: (p, q) => p.i.mp - q.i.mp, price: (p, q) => p.i.price - q.i.price, name: (p, q) => p.i.name.localeCompare(q.i.name), reforge: (p, q) => (p.i.reforge || '~').localeCompare(q.i.reforge || '~'), recomb: (p, q) => p.i.recomb - q.i.recomb, enrich: (p, q) => (p.i.enrich || '~').localeCompare(q.i.enrich || '~') }[ST.k]; arr.sort((p, q) => (cmp(p, q) || p.i.name.localeCompare(q.i.name)) * ST.d); shown = arr.map((x) => x.it); }
+    const sortBar = '<div class="bzbar" style="margin:4px 0">' + SORTS.map(([k, n]) => '<button class="tab' + (ST.k === k ? ' on' : '') + '" data-accsort="' + k + '">' + n + (ST.k === k && k !== 'default' ? (ST.d > 0 ? ' \u25b2' : ' \u25bc') : '') + '</button>').join('') + '</div><p class="hint" style="margin:0 0 4px">Sort the bag (click the active one again to reverse). Rarity counts a recombobulator. Price is the cheaper of Bazaar and lowest BIN for the base accessory (no recomb or reforge value), -1 when unpriced. Power is Accessory Power from rarity (wiki table).</p>';
+    let h = '<section><h3>Accessory bag</h3><p class="hint">' + list.length + ' accessories. Hover for lore (reforge, recomb, enrichment show in lore).</p>' + sortBar + gridHtml(shown, true) + '</section>';
+    if (!REC) return h + '<p class="empty">Recipe data not loaded.</p>';
+    const { rows, ownN, succ } = accLists(s);
+    const rc = (r) => esc(r.tier ? r.tier[0] + r.tier.slice(1).toLowerCase().replace('_', ' ') : '');
+    const fin = (r, base) => { const tot = base + (r.recombPx || 0) + (r.enrichPx || 0), mp = r.recombPx != null ? r.mpRecomb : r.mpPlain; return { base, tot, mp, per: mp > 0 ? tot / mp : null, perPlain: r.mpPlain > 0 ? (base + (r.enrichPlain || 0)) / r.mpPlain : null }; };
+    const byPer = (a, b) => (a.f.per ?? Infinity) - (b.f.per ?? Infinity) || a.f.tot - b.f.tot;
+    const byCraft = rows.filter((r) => r.craft != null).map((r) => ({ ...r, f: fin(r, r.craft) })).sort(byPer), noRecipe = rows.filter((r) => r.craft == null);
+    const rcPxA = unitPx(s, 'RECOMBOBULATOR_3000'); const ahTags = rows.filter((r) => r.bin != null).map((r) => r.id); accAhLoad(ahTags); const ahDone = ahTags.filter((t) => t in AHL).length;
+    const ahBest = (r) => { // all options per accessory: each listing as-is, or an unrecombed listing + a bought recomb
+        const L = AHL[r.id]; const opts = [];
+        const prev = r.mpPlain - (ACC_MP[r.tier] ?? 0); // negative of prevMp
+        const mpOf = (rar) => (ACC_MP[rar] ?? 0) + prev;
+        if (L) for (const a of L) {
+            if (a.rc) opts.push({ kind: 'Already recombed', px: a.price, rcx: 0, mp: mpOf(a.tier), en: a.en });
+            else { opts.push({ kind: 'Unrecombed', px: a.price, rcx: 0, mp: mpOf(a.tier), en: a.en }); if (ACC_UP[a.tier] && rcPxA != null) opts.push({ kind: 'Unrecombed + buy recomb', px: a.price, rcx: rcPxA, mp: mpOf(ACC_UP[a.tier]), en: a.en }); }
+        } else if (r.bin != null) opts.push({ kind: 'Lowest BIN (listing detail unavailable)', px: r.bin, rcx: 0, mp: r.mpPlain, en: false }, ...(r.recombPx != null ? [{ kind: 'Lowest BIN + buy recomb (assumes unrecombed)', px: r.bin, rcx: r.recombPx, mp: r.mpRecomb, en: false }] : []));
+        for (const o of opts) { o.tot = o.px + o.rcx; o.per = o.mp > 0 ? o.tot / o.mp : null; }
+        const ok = opts.filter((o) => o.per != null).sort((a, b) => a.per - b.per || a.tot - b.tot);
+        return ok.length ? { best: ok[0], alt: ok.find((o) => o.kind !== ok[0].kind), n: L ? L.length : 0, pend: !L } : null;
+    };
+    const byAh = rows.filter((r) => r.bin != null).map((r) => ({ ...r, h: ahBest(r) })).filter((r) => r.h).sort((a, b) => a.h.best.per - b.h.best.per);
+    h += '<section><h3>Missing accessories and upgrades</h3><p class="hint">Counted as owned: ' + ownN + ' accessories found in your bag, inventory and ender chest (first page data only; items in backpacks or other containers are not counted). Only the next step per family is listed: an <b>Upgrade</b> is the next tier of one you own (its cost excludes the tier you already have), <b>New</b> is a family you have none of (starting at its lowest tier). Craft cost is the cheapest of Bazaar instant-buy, lowest BIN or crafting each ingredient (recipes: NEU-REPO). Items with an unpriced ingredient are marked ~ and understate the cost. AH prices are lowest BIN from lb.tricked.pro (a third-party site), not an official Hypixel source. This list does not check slayer, collection or other requirements, and does not know about uniquely obtained accessories with no recipe or BIN, which appear in neither list.</p>';
+    const accRow = (r, key, ok) => '<tr><td style="text-align:left">' + esc(r.name) + (topOf(r.id).length > 1 ? ' <span title="This accessory upgrades further; see Upgrade lines" style="color:#5f5">&rarr; ' + esc(strip(RES.items[topOf(r.id).slice(-1)[0]]?.name || '')) + '</span>' : '') + '</td><td style="text-align:left">' + r.kind + (r.from ? ' (from ' + esc(r.from) + ')' : '') + '</td><td style="text-align:left">' + rc(r) + '</td><td>' + coins(r.f.base) + (ok ? '' : ' ~') + '</td><td>' + (r.recombPx != null ? coins(r.recombPx) : '-') + '</td><td>' + (r.enrichPx != null ? coins(r.enrichPx) : '-') + '</td><td><b>' + coins(r.f.tot) + '</b></td><td>' + (r.f.mp > 0 ? '+' + r.f.mp : String(r.f.mp)) + '</td><td style="color:#fa0">' + (r.f.per != null ? coins(r.f.per) : '-') + '</td><td style="color:#aaa">' + (r.f.perPlain != null ? coins(r.f.perPlain) : '-') + '</td><td style="text-align:left">' + esc((r.req || '').replace(/^Requires: /, '')) + '</td></tr>';
+    // Upgrade lines: for every listed accessory that can itself be upgraded further (recipe chain), price the whole path to the top tier
+    const topOf = (id) => { const path = [id]; let cur = id; for (let g = 0; g < 8; g++) { const nx = (succ[cur] || []).slice().sort((a, b) => (ACC_MP[RES.items[b]?.tier] ?? 0) - (ACC_MP[RES.items[a]?.tier] ?? 0))[0]; if (!nx) break; path.push(nx); cur = nx; } return path; };
+    const lines = rows.map((r) => { const path = topOf(r.id); if (path.length < 2) return null; let tot = r.craft, ok = r.craftOk && r.craft != null; if (tot == null) return null; for (let i = 1; i < path.length; i++) { const c = craftCost(s, path[i], new Set([path[i - 1]])); if (c.c == null) { ok = false; tot = null; break; } tot += c.c; ok = ok && c.ok; } if (tot == null) return null; const top = RES.items[path[path.length - 1]]; const prevMp = r.mpPlain - (ACC_MP[r.tier] ?? 0); const upT = ACC_UP[top.tier], fr = upT || top.tier; const rcx = upT && r.recombPx != null ? r.recombPx : 0; const mpTop = (ACC_MP[fr] ?? 0) - prevMp; const totTop = tot + rcx; const f = fin(r, r.craft); return { r, path, tot: totTop, ok, mp: mpTop, per: mpTop > 0 ? totTop / mpTop : null, stepPer: f.per, stepTot: f.tot, stepMp: f.mp }; }).filter(Boolean).sort((a, b) => (a.per ?? Infinity) - (b.per ?? Infinity));
+    if (lines.length) h += '<h4 style="margin:12px 0 4px">Upgrade lines: buy the top tier directly? (' + lines.length + ')</h4><p class="hint">These listed accessories are not the end of their line. Each row prices the whole recipe path to the <b>top tier</b> (every step crafted from Bazaar and lowest BIN, plus one Recombobulator 3000 at the top when possible) and compares coins per Accessory Power against just taking the next step. <b>Top tier wins</b> means the full path is cheaper per power, so skip the lower tier as a standalone buy. Craft path only (no AH listings), no enrichment, requirements not checked. Power from the wiki table, not verified in game.</p>' + tbl(['Line (next step to top)', 'Owned/new', 'Cost to top tier', 'Power gain at top', 'Coins per power (top)', 'Cost of next step only', 'Power (next step)', 'Coins per power (next step)', 'Verdict'], lines.map((l) => '<tr><td style="text-align:left">' + l.path.map((p, i) => '<span' + (i === l.path.length - 1 ? ' style="color:#5f5;font-weight:700"' : '') + '>' + esc(strip(RES.items[p]?.name || p)) + '</span>').join(' &rarr; ') + '</td><td style="text-align:left">' + l.r.kind + '</td><td><b>' + coins(l.tot) + '</b>' + (l.ok ? '' : ' ~') + '</td><td>+' + l.mp + '</td><td style="color:#fa0">' + (l.per != null ? coins(l.per) : '-') + '</td><td>' + coins(l.stepTot) + '</td><td>+' + l.stepMp + '</td><td>' + (l.stepPer != null ? coins(l.stepPer) : '-') + '</td><td style="text-align:left;color:' + (l.per != null && (l.stepPer == null || l.stepMp <= 0 || l.per < l.stepPer) ? '#5f5' : '#aaa') + '">' + (l.per == null ? '-' : l.stepPer == null || l.stepMp <= 0 ? 'Next step adds no power; only the top tier does' : (l.per < l.stepPer ? 'Top tier wins' : 'Next step is cheaper per power') + (l.mp > l.stepMp ? '; going on to the top costs ' + coins(l.tot - l.stepTot) + ' more for +' + (l.mp - l.stepMp) + ' more power (' + coins((l.tot - l.stepTot) / (l.mp - l.stepMp)) + ' per extra power)' : '')) + '</td></tr>').join(''));
+    const AH = ['Accessory', 'Type', 'Rarity', '@@', 'Recomb', 'Enrichment', 'Total', 'Power gain', 'Coins per power (with recomb)', 'Coins per power (no recomb)', 'Needs'];
+    h += '<p class="hint">Ranked by <b>total cost per Accessory Power gained</b> (cheapest first). Total = base cost + a Recombobulator 3000 (when the accessory can still be recombobulated, which also raises its rarity by one and so its power) + the cheapest enrichment (only LEGENDARY and MYTHIC accessories can be enriched, so only counted when the final rarity is one of those). Power per rarity is from the wiki (Common 3, Uncommon 5, Rare 8, Epic 12, Legendary 16, Mythic 22, Special 3, Very Special 5). For an Upgrade, power gain is the new power minus the power of the tier you own. Recombobulator and enrichment prices are the lower of Bazaar instant-buy and lowest BIN, whichever is cheaper right now. Enrichments give a tuning point, not power, so they raise the cost without raising the power. Special and Very Special accessories are not recombobulated here. The last two columns show cost per power with and without the recombobulator, so you can see when it is worth it (the list is ranked by the with-recomb figure). Not modelled: accessories that give extra power by other rules, an owned accessory whose recomb is lost on upgrade, and AH listings that may already be recombobulated or enriched (the lowest BIN is treated as a plain one).</p>';
+    h += '<h4 style="margin:12px 0 4px">Cheapest by craft, per power (' + byCraft.length + ')</h4>' + tbl(AH.map((x) => x === '@@' ? 'Craft cost' : x), byCraft.map((r) => accRow(r, 'craft', r.craftOk)).join(''));
+    const ahRow = (r) => { const b = r.h.best, al = r.h.alt; return '<tr><td style="text-align:left">' + esc(r.name) + (topOf(r.id).length > 1 ? ' <span title="This accessory upgrades further; see Upgrade lines" style="color:#5f5">&rarr; ' + esc(strip(RES.items[topOf(r.id).slice(-1)[0]]?.name || '')) + '</span>' : '') + '</td><td style="text-align:left">' + r.kind + (r.from ? ' (from ' + esc(r.from) + ')' : '') + '</td><td style="text-align:left">' + rc(r) + '</td><td style="text-align:left">' + esc(b.kind) + (b.en ? ' (listing is enriched)' : '') + '</td><td>' + coins(b.px) + '</td><td>' + (b.rcx ? coins(b.rcx) : '-') + '</td><td><b>' + coins(b.tot) + '</b></td><td>' + (b.mp > 0 ? '+' + b.mp : b.mp) + '</td><td style="color:#fa0">' + coins(b.per) + '</td><td style="color:#aaa;text-align:left">' + (al ? esc(al.kind) + ': ' + coins(al.per) : '-') + '</td><td style="text-align:left">' + esc((r.req || '').replace(/^Requires: /, '')) + '</td></tr>'; };
+    h += '<h4 style="margin:12px 0 4px">Cheapest by auction, per power (' + byAh.length + ')</h4><p class="hint">Live BIN listings from SkyCofl (third party): ' + ahDone + ' of ' + ahTags.length + ' accessories loaded' + (ahDone < ahTags.length ? ' (loading...)' : '') + '. Each accessory compares every listed BIN, already-recombed ones at their listed price (rarity and power from the listing), and unrecombed ones as price + a Recombobulator 3000 (' + coins(rcPxA) + ', lower of Bazaar and lowest BIN). Enrichments are not added. Listings that are not BIN or already have bids are ignored. Power gain excludes the tier you own.</p>' + tbl(['Accessory', 'Type', 'Rarity', 'Best option', 'Listing price', 'Recomb', 'Total', 'Power gain', 'Coins per power', 'Next best option', 'Needs'], byAh.map(ahRow).join(''));
+    h += '<p class="hint">' + noRecipe.length + ' listed accessories have no recipe (drops, shops, events); they only appear in the auction list when a BIN exists.</p></section>';
+    return h;
+}
+// ---- Market tab: SkyCofl-style auction search + Bazaar. Data: SkyCofl public API (sky.coflnet.com/api, third party, CORS open, no key).
+// Endpoints used (checked live): /filter/options?itemTag= (filter list), /auctions/active/filter (search, paged, filters as query params),
+// /auction/{uuid} (full auction), /auctions/tag/{tag}/recent/overview (recent sales, filters honoured, max 12), /item/price/{tag}/bin (lowest BIN, filters honoured),
+// /item/price/{tag}/history/{day|week|month|year} (AH price history, filters honoured), /item/search/{q}, /items/bazaar/tags, /bazaar/{tag}/snapshot, /bazaar/{tag}/history[/day|/week].
+// Not available: filtered sale history older than the 12 most recent (/auctions/tag/{tag}/sold ignores filters; /archive needs SkyCofl premium plus), per-trade Bazaar sale history.
+const MK = { mode: 'ah', q: '', tag: '', name: '', opts: null, optsFor: null, f: {}, order: 'LOWEST_PRICE', page: 0, res: null, sold: null, binp: null, hist: null, range: 'week', det: {}, sug: [], bq: '', bTag: '', bSnap: null, bHist: null, bRange: 'week', bTags: null, err: '' };
+const MK_PER = 20;
+const mkQs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+async function mkGet(p) { const r = await fetch(COFL + p); if (!r.ok) throw new Error('SkyCofl ' + r.status + ' on ' + p.split('?')[0]); return r.json(); }
+const mkP = (n) => n == null ? '-' : n >= 1e6 ? coins(n) : n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+const mkT = (t) => Date.parse(/Z$|[+-]\d\d:\d\d$/.test(t) ? t : t + 'Z');
+const mkRel = (t) => { const d = mkT(t) - Date.now(), a = Math.abs(d); const s = a < 36e5 ? Math.round(a / 6e4) + 'm' : a < 864e5 ? Math.floor(a / 36e5) + 'h ' + Math.round((a % 36e5) / 6e4) + 'm' : Math.floor(a / 864e5) + 'd ' + Math.round((a % 864e5) / 36e5) + 'h'; return d < 0 ? s + ' ago' : 'in ' + s; };
+const MK_ATTR = new Set(['breeze', 'mana_steal', 'blazing_fortune', 'ignition', 'lifeline', 'double_hook', 'ender', 'arachno', 'experience', 'combo', 'attack_speed', 'warrior', 'magic_find', 'fishing_speed', 'midas_touch', 'undead', 'hunter', 'speed', 'blazing', 'life_recovery', 'infection', 'mending', 'elite', 'ender_resistance', 'trophy_hunter', 'deadeye', 'dominance', 'mana_regeneration', 'arachno_resistance', 'life_regeneration', 'fishing_experience', 'undead_resistance', 'fortitude', 'blazing_resistance', 'fisherman', 'veteran', 'mana_pool', 'vitality']);
+const MK_SKIP = new Set(['Everything', 'UId', 'HasCreationTime', 'unknown', 'drainRenamed']);
+function mkGroup(n) {
+    if (/Gem(Type)?$/.test(n) || /^(Perfect|Flawless)GemsCount$/.test(n)) return 'Gemstones';
+    if (/^Pet|^Candy$|^CostPerExpPlusBase$/.test(n)) return 'Pets';
+    if (/Skin$|Color$|Rune$|^Dye|^Model$|^Edition$|PartyHat|CrabHat|^IsShiny$|^Cake|^Raffle/.test(n)) return 'Cosmetics, skins and runes';
+    if (MK_ATTR.has(n)) return 'Attributes (Kuudra gear)';
+    if (/^[a-z][a-z_]*$/.test(n) || /Enchant$/.test(n)) return 'Enchantments';
+    if (/^(Bin|Sold|StartingBid|HighestBid|PricePerUnit|PricePerLevel|WinningBid|Count|Seller|EndBefore|EndAfter|ItemNameContains|ItemCreated|ItemId|NoOtherValuableEnchants)/.test(n)) return 'Auction';
+    if (/^(Stars|Reforge|Rarity|Recombobulated|HotPotatoCount|UnlockedSlots|Ethermerge|TunedTransmission|BaseStatBoost|ArtOf|AbilityScroll|PowerAbilityScroll|JalapenoBook|FarmingForDummies|WoodSingularity|ManaDisintegrator|TalismanEnrichment|DrillPart|Rod|AxeBoosters|PlarvoidBook|ItemTier|PowderCoating|ThunderCharge|Potion|StatsBook|DungeonSkillReq|Clean)/.test(n)) return 'Upgrades and reforge';
+    return 'Other stats';
+}
+const MK_ORDER = ['Upgrades and reforge', 'Enchantments', 'Gemstones', 'Cosmetics, skins and runes', 'Pets', 'Attributes (Kuudra gear)', 'Auction', 'Other stats'];
+const mkLabel = (n) => n.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/^Ultimate /, 'Ultimate: ');
+function mkCtl(o) {
+    const n = o.name, v = MK.f[n] ?? '', opts = (o.options || []).filter((x) => x !== 'Any' && x !== 'None' || x === 'None'), t = o.type;
+    const attr = 'data-mkf="' + esc(n) + '" id="mkf-' + esc(n) + '"';
+    let ctl;
+    if (opts.length === 1 && opts[0] === '') ctl = '<input ' + attr + ' type="text" value="' + esc(v) + '" placeholder="text">';
+    else if ((t & 256) || (opts.length && opts.every((x) => ['true', 'false', 'yes', 'no'].includes(x)))) ctl = '<select ' + attr + '><option value="">Any</option>' + opts.map((x) => '<option' + (v === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>';
+    else if ((t & 32) || (t & 16)) ctl = '<input ' + attr + ' type="text" value="' + esc(v) + '" placeholder="' + (opts.length >= 2 ? esc(opts[0] + ' to ' + opts[opts.length - 1]) : 'number or min-max') + '" title="number, or a range like 3-5">';
+    else if (t & 8 || /Before$|After$/.test(n)) ctl = '<input ' + attr + ' type="text" value="' + esc(v) + '" placeholder="' + esc(opts[0] || 'MM/DD/YYYY') + '">';
+    else ctl = '<select ' + attr + '><option value="">Any</option>' + opts.map((x) => '<option' + (v === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>';
+    return '<label class="mkf" title="' + esc(o.description || n) + '"><span>' + esc(mkLabel(n)) + '</span>' + ctl + '</label>';
+}
+async function mkLoadOpts() {
+    const key = MK.tag || '*'; if (MK.optsFor === key) return;
+    try { MK.opts = await mkGet('/filter/options' + (MK.tag ? '?itemTag=' + encodeURIComponent(MK.tag) : '')); MK.optsFor = key; } catch (e) { MK.err = String(e.message || e); MK.opts = []; MK.optsFor = key; }
+}
+const mkFilters = () => { const o = {}; for (const [k, v] of Object.entries(MK.f)) if (v !== '' && v != null) o[k] = v; return o; };
+async function mkSearch(keepPage) {
+    if (!keepPage) MK.page = 0; MK.err = ''; MK.res = 'loading'; mkPaint(); const seq = MK.seq = (MK.seq || 0) + 1;
+    const F = mkFilters();
+    try {
+        const q = { pageSize: MK_PER, page: MK.page, orderBy: MK.order, ...F }; if (MK.tag) q.tags = MK.tag; else if (MK.q) q.q = MK.q;
+        const r = await mkGet('/auctions/active/filter?' + mkQs(q)); if (seq !== MK.seq) return; MK.res = r;
+        if (MK.tag) await neuModels([[{ tag: { ExtraAttributes: { id: MK.tag } } }]]);
+    } catch (e) { if (seq !== MK.seq) return; MK.res = null; MK.err = String(e.message || e); }
+    mkPaint();
+    if (!MK.tag || keepPage) return;
+    const fq = mkQs(F); const enc = encodeURIComponent(MK.tag);
+    MK.sold = 'loading'; MK.binp = 'loading';
+    mkGet('/auctions/tag/' + enc + '/recent/overview' + (fq ? '?' + fq : '')).then((d) => { if (seq === MK.seq) MK.sold = d; }).catch(() => { MK.sold = null; }).then(mkPaint);
+    mkGet('/item/price/' + enc + '/bin' + (fq ? '?' + fq : '')).then((d) => { if (seq === MK.seq) MK.binp = d; }).catch(() => { MK.binp = null; }).then(mkPaint);
+    mkHist();
+}
+function mkHist() {
+    if (!MK.tag) return; const fq = mkQs(mkFilters()); MK.hist = 'loading'; mkPaint(); const hs = MK.hseq = (MK.hseq || 0) + 1;
+    mkGet('/item/price/' + encodeURIComponent(MK.tag) + '/history/' + MK.range + (fq ? '?' + fq : '')).then((d) => { if (hs === MK.hseq) MK.hist = d; }).catch(() => { if (hs === MK.hseq) MK.hist = null; }).then(mkPaint);
+}
+async function mkPick(tag, name) {
+    MK.tag = tag; MK.name = name; MK.q = ''; MK.f = {}; MK.sug = []; MK.res = null; MK.sold = null; MK.binp = null; MK.hist = null; MK.optsFor = null; mkPaint();
+    await mkLoadOpts(); mkPaint(); mkSearch();
+}
+function mkIcon(tag) { const it = { tag: { ExtraAttributes: { id: tag } } }; return '<span class="slot" style="display:inline-block;width:36px;height:36px;vertical-align:middle">' + visual0(it) + '</span>'; }
+const mkTier = (t) => ({ COMMON: '#fff', UNCOMMON: '#5f5', RARE: '#55f', EPIC: '#a0a', LEGENDARY: '#fa0', MYTHIC: '#f5f', DIVINE: '#5ff', SPECIAL: '#f55', VERY_SPECIAL: '#f55', ULTIMATE: '#a00' }[t] || '#ccc');
+function mkAhHtml() {
+    let h = '<div class="mkbar"><div style="position:relative;flex:1;min-width:240px"><input id="mkq" type="text" autocomplete="off" placeholder="Search an item (e.g. Hyperion, Terminator, Divan\'s Drill)" value="' + esc(MK.tag ? MK.name || MK.tag : MK.q) + '" style="width:100%">' + (MK.sug.length ? '<div class="mksug">' + MK.sug.map((s) => '<a data-mkpick="' + esc(s.id) + '~' + esc(s.name) + '">' + esc(s.name) + ' <span class="hint">' + esc(s.id) + (s.tier ? ' ' + esc(s.tier) : '') + '</span></a>').join('') + '</div>' : '') + '</div>';
+    h += '<select id="mkorder">' + [['LOWEST_PRICE', 'Lowest price'], ['HIGHEST_PRICE', 'Highest price'], ['ENDING_SOON', 'Ending soon'], ['NEWEST', 'Newest']].map(([k, n]) => '<option value="' + k + '"' + (MK.order === k ? ' selected' : '') + '>' + n + '</option>').join('') + '</select>';
+    h += '<button class="tab on" data-mkgo="1">Search</button><button class="tab" data-mkclear="1">Clear filters</button></div>';
+    if (MK.tag) h += '<p class="hint" style="margin:4px 0">Item: <b>' + esc(MK.name || MK.tag) + '</b> (' + esc(MK.tag) + '). Filters below are the ones SkyCofl offers for this item.</p>';
+    else h += '<p class="hint" style="margin:4px 0">Pick an item from the dropdown to get its filters, sold history, lowest BIN and price graph. Without a pick, the text is searched as an item name across all active auctions (generic filters only).</p>';
+    if (MK.opts === null) h += '<p class="hint">Loading filters...</p>';
+    else {
+        const groups = {}; for (const o of MK.opts) { if (MK_SKIP.has(o.name) || !o.name) continue; (groups[mkGroup(o.name)] ||= []).push(o); }
+        const n = Object.keys(mkFilters()).length;
+        h += '<div class="mkfilters">';
+        for (const g of MK_ORDER) { const L = groups[g]; if (!L) continue; const act = L.filter((o) => MK.f[o.name]).length; h += '<details' + (act || g === 'Upgrades and reforge' ? ' open' : '') + '><summary>' + esc(g) + ' <span class="hint">(' + L.length + (act ? ', ' + act + ' set' : '') + ')</span></summary><div class="mkgrid">' + (g === 'Enchantments' ? '<input class="mkenchq" type="text" placeholder="filter enchant names...">' : '') + L.map(mkCtl).join('') + '</div></details>'; }
+        h += '</div><p class="hint">' + n + ' filter' + (n === 1 ? '' : 's') + ' set. Numbers accept a single value or a range like 3-5. Level 0 means not present.</p>';
+    }
+    if (MK.err) h += '<p class="empty" style="color:#f77">' + esc(MK.err) + '</p>';
+    return h;
+}
+function mkResHtml() {
+    const r = MK.res; if (!r) return ''; if (r === 'loading') return '<p class="hint">Searching SkyCofl...</p>';
+    let h = '<h4 style="margin:14px 0 4px">Active auctions: ' + (r.totalCount ?? r.items.length).toLocaleString() + ' match' + (r.fromStore === false ? '' : '') + '</h4>';
+    if (MK.tag && MK.binp && MK.binp !== 'loading' && MK.binp.lowest) h += '<p class="hint" style="margin:2px 0">Lowest BIN for these filters: <b style="color:#fa0">' + coins(MK.binp.lowest) + '</b> (' + MK.binp.lowest.toLocaleString() + ')' + (MK.binp.secondLowest ? ', second lowest ' + coins(MK.binp.secondLowest) : '') + '</p>';
+    if (!r.items.length) return h + '<p class="empty">No active auctions match. Loosen a filter.</p>' + mkSoldHtml();
+    const rows = r.items.map((x) => { const bin = x.bin, price = bin ? x.startingBid : Math.max(x.highestBidAmount || 0, x.startingBid); const d = MK.det[x.uuid];
+        let row = '<tr><td style="text-align:left">' + mkIcon(x.tag) + '</td><td style="text-align:left;color:' + mkTier(x.tier) + '">' + esc(x.itemName) + (x.count > 1 ? ' x' + x.count : '') + '</td><td><b title="' + price.toLocaleString() + '">' + coins(price) + '</b></td><td>' + (bin ? 'BIN' : 'Bid') + '</td><td>' + esc(mkRel(x.end)) + '</td><td style="text-align:left">' + esc(x.playerName || (x.auctioneerId || '').slice(0, 8)) + '</td><td><a data-mkdet="' + esc(x.uuid) + '" class="mkbtn">Details</a> <a data-mkcopy="' + esc(x.uuid) + '" class="mkbtn" title="copy /viewauction command">/viewauction</a></td></tr>';
+        if (d) row += '<tr><td colspan="7" style="text-align:left;background:#15171c">' + mkDetHtml(d) + '</td></tr>';
+        return row; }).join('');
+    h += tbl(['', 'Item', 'Price', 'Type', 'Ends', 'Seller', ''], rows);
+    const pages = Math.ceil((r.totalCount || 0) / MK_PER); h += '<div style="display:flex;gap:6px;align-items:center;margin:6px 0"><button class="tab" data-mkpage="-1"' + (MK.page <= 0 ? ' disabled' : '') + '>Prev</button><span class="hint">Page ' + (MK.page + 1) + ' of ' + Math.max(pages, 1) + '</span><button class="tab" data-mkpage="1"' + (MK.page + 1 >= pages ? ' disabled' : '') + '>Next</button></div>';
+    return h + mkSoldHtml();
+}
+function mkDetHtml(d) {
+    if (d === 'loading') return '<span class="hint">Loading auction...</span>'; if (d === 'err') return '<span class="empty">Could not load this auction.</span>';
+    let h = '<div style="display:flex;flex-wrap:wrap;gap:18px"><div><b>Item</b><br>Tier ' + esc(d.tier || '?') + '<br>Reforge ' + esc(d.reforge || 'None') + (d.anvilUses ? '<br>Anvil uses ' + d.anvilUses : '') + (d.itemCreatedAt ? '<br>Created ' + esc(new Date(mkT(d.itemCreatedAt)).toLocaleDateString()) : '') + '<br>Starting bid ' + (d.startingBid || 0).toLocaleString() + (d.bids && d.bids.length ? '<br>Bids ' + d.bids.length + ', highest ' + (d.highestBidAmount || 0).toLocaleString() : '') + '</div>';
+    if (d.enchantments?.length) h += '<div><b>Enchantments</b><br>' + d.enchantments.map((e) => '<span style="color:' + (COLORS[(e.color || '\u00a79').slice(1)] || '#aaf') + '">' + esc(mkLabel(e.type)) + ' ' + e.level + '</span>').join('<br>') + '</div>';
+    const nb = Object.entries(d.flatNbt || {}).filter(([k]) => !['uid', 'uuid'].includes(k)); if (nb.length) h += '<div><b>Other data</b><br>' + nb.map(([k, v]) => '<span class="hint">' + esc(k) + '</span> ' + esc(String(v).length > 60 ? String(v).slice(0, 60) + '...' : v)).join('<br>') + '</div>';
+    return h + '</div>';
+}
+function mkSoldHtml() {
+    if (!MK.tag) return ''; let h = '<h4 style="margin:16px 0 4px">Recently sold with these filters</h4>'; const s = MK.sold;
+    if (s === 'loading' || s === undefined || s === null && false) return h + '<p class="hint">Loading...</p>'; if (s === null) return h + '<p class="empty">Could not load sold data.</p>';
+    if (!s.length) return h + '<p class="empty">No recent sales match these filters.</p>';
+    h += tbl(['Price', 'Sold', 'Seller', ''], s.map((x) => '<tr><td><b title="' + x.price.toLocaleString() + '">' + coins(x.price) + '</b></td><td>' + esc(mkRel(x.end)) + '</td><td style="text-align:left">' + esc(x.playerName || (x.seller || '').slice(0, 8)) + '</td><td><a data-mkdet="' + esc(x.uuid) + '" class="mkbtn">Details</a></td></tr>' + (MK.det[x.uuid] ? '<tr><td colspan="4" style="text-align:left;background:#15171c">' + mkDetHtml(MK.det[x.uuid]) + '</td></tr>' : '')).join(''));
+    return h + '<p class="hint">SkyCofl returns at most the 12 most recent sales per query. Older filtered history is not offered (their archive endpoint needs a SkyCofl premium plus account; the plain sold list ignores filters).</p>';
+}
+function mkChartAh() {
+    if (!MK.tag) return ''; const h = MK.hist; let body;
+    if (h === 'loading' || h == null && MK.hist === undefined) body = '<p class="hint">Loading price history...</p>'; else if (h === null) body = '<p class="empty">No price history.</p>'; else if (!h.length) body = '<p class="empty">No sales in this range for these filters.</p>';
+    else { const T = (p) => Date.parse(p.time + 'Z'); body = chartSvg([{ label: 'Max', color: '#f55', pts: h.map((p) => [T(p), p.max]) }, { label: 'Avg', color: '#fa0', pts: h.map((p) => [T(p), p.avg]) }, { label: 'Min', color: '#5f5', pts: h.map((p) => [T(p), p.min]) }], 720, 300); const vol = h.reduce((a, p) => a + (p.volume || 0), 0); if (vol) body += '<div class="hint">' + vol.toLocaleString() + ' sales in range (SkyCofl volume).</div>'; }
+    return '<h4 style="margin:16px 0 4px">Sale price history (filters applied)</h4><div style="display:flex;gap:6px;margin-bottom:6px">' + [['day', '24h'], ['week', '7d'], ['month', '30d'], ['year', '1y']].map(([k, n]) => '<button class="tab' + (MK.range === k ? ' on' : '') + '" data-mkrange="' + k + '">' + n + '</button>').join('') + '</div>' + body;
+}
+// ---- Bazaar mode
+const mkBzName = (t) => RES?.items?.[t]?.name ? strip(RES.items[t].name) : prettyName(t);
+async function mkBzTags() { if (MK.bTags) return; try { MK.bTags = await mkGet('/items/bazaar/tags'); } catch { MK.bTags = []; } mkPaint(); }
+async function mkBzPick(tag) {
+    MK.bTag = tag; MK.bSnap = 'loading'; MK.bHist = 'loading'; mkPaint();
+    mkGet('/bazaar/' + encodeURIComponent(tag) + '/snapshot').then((d) => { MK.bSnap = d; }).catch(() => { MK.bSnap = null; }).then(mkPaint); mkBzHist();
+}
+function mkBzHist() {
+    const t = encodeURIComponent(MK.bTag), r = MK.bRange; MK.bHist = 'loading'; mkPaint();
+    const iso = (ms) => new Date(ms).toISOString().slice(0, 19);
+    const p = r === 'day' ? '/bazaar/' + t + '/history/day' : r === 'week' ? '/bazaar/' + t + '/history/week' : '/bazaar/' + t + '/history?' + mkQs({ start: iso(Date.now() - (r === 'month' ? 30 : 90) * 864e5), end: iso(Date.now()) });
+    mkGet(p).then((d) => { MK.bHist = d.slice().sort((a, b) => mkT(a.timestamp) - mkT(b.timestamp)); }).catch(() => { MK.bHist = null; }).then(mkPaint);
+}
+function mkBzHtml() {
+    let h = '<div class="mkbar"><div style="position:relative;flex:1;min-width:240px"><input id="mkbq" type="text" autocomplete="off" placeholder="Search a Bazaar item (e.g. Enchanted Diamond, Booster Cookie)" value="' + esc(MK.bq) + '" style="width:100%">';
+    const q = MK.bq.trim().toLowerCase(); const hits = q && MK.bTags && !(MK.bTag && mkBzName(MK.bTag).toLowerCase() === q) ? MK.bTags.filter((t) => t.toLowerCase().includes(q.replace(/ /g, '_')) || mkBzName(t).toLowerCase().includes(q)).slice(0, 10) : [];
+    if (hits.length) h += '<div class="mksug">' + hits.map((t) => '<a data-mkbz="' + esc(t) + '">' + esc(mkBzName(t)) + ' <span class="hint">' + esc(t) + '</span></a>').join('') + '</div>';
+    h += '</div></div>';
+    if (!MK.bTags) return h + '<p class="hint">Loading Bazaar item list...</p>';
+    if (!MK.bTag) return h + '<p class="hint">' + MK.bTags.length + ' Bazaar items. Type a name and pick one.</p>';
+    const s = MK.bSnap; h += '<h3 style="margin:12px 0 4px">' + mkIcon(MK.bTag) + ' ' + esc(mkBzName(MK.bTag)) + ' <span class="hint">' + esc(MK.bTag) + '</span></h3>';
+    if (s === 'loading') h += '<p class="hint">Loading...</p>'; else if (!s) h += '<p class="empty">No Bazaar data for this item.</p>';
+    else {
+        const spread = s.buyPrice - s.sellPrice; h += '<div class="mkstats">' + [['Instant buy price', mkP(s.buyPrice), '#fa0'], ['Instant sell price', mkP(s.sellPrice), '#5cf'], ['Spread', mkP(spread) + ' (' + (s.sellPrice ? (spread / s.sellPrice * 100).toFixed(1) : '-') + '%)'], ['Buy orders', (s.buyOrdersCount ?? 0).toLocaleString() + ' (' + (s.buyVolume ?? 0).toLocaleString() + ' items)'], ['Sell orders', (s.sellOrdersCount ?? 0).toLocaleString() + ' (' + (s.sellVolume ?? 0).toLocaleString() + ' items)'], ['Insta-bought, last 7 days', (s.buyMovingWeek ?? 0).toLocaleString()], ['Insta-sold, last 7 days', (s.sellMovingWeek ?? 0).toLocaleString()]].map(([k, v, c]) => '<div><span class="hint">' + k + '</span><br><b' + (c ? ' style="color:' + c + '"' : '') + '>' + v + '</b></div>').join('') + '</div>';
+        const ord = (L, t) => '<div><b>' + t + '</b><table class="floors lt"><thead><tr><th>Price</th><th>Amount</th><th>Orders</th></tr></thead><tbody>' + (L || []).slice(0, 8).map((o) => '<tr><td>' + o.pricePerUnit.toLocaleString() + '</td><td>' + o.amount.toLocaleString() + '</td><td>' + o.orders + '</td></tr>').join('') + '</tbody></table></div>';
+        h += '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px">' + ord(s.buyOrders, 'Cheapest sell offers (what instant buy pays)') + ord(s.sellOrders, 'Highest buy orders (what instant sell gets)') + '</div>';
+        h += '<p class="hint">Order book from SkyCofl snapshot, ' + esc(mkRel(s.timeStamp)) + '. Field mapping is SkyCofl\'s (buyPrice = instant buy). Which side holds which list was not independently verified.</p>';
+    }
+    const H = MK.bHist; h += '<h4 style="margin:16px 0 4px">Price history</h4><div style="display:flex;gap:6px;margin-bottom:6px">' + [['day', '24h'], ['week', '7d'], ['month', '30d'], ['quarter', '90d']].map(([k, n]) => '<button class="tab' + (MK.bRange === k ? ' on' : '') + '" data-mkbrange="' + k + '">' + n + '</button>').join('') + '</div>';
+    if (H === 'loading') h += '<p class="hint">Loading history...</p>'; else if (!H || !H.length) h += '<p class="empty">No history.</p>';
+    else {
+        const T = (p) => mkT(p.timestamp); h += chartSvg([{ label: 'Instant buy', color: '#fa0', pts: H.map((p) => [T(p), p.buy]) }, { label: 'Instant sell', color: '#5cf', pts: H.map((p) => [T(p), p.sell]) }], 720, 300, mkP);
+        h += chartSvg([{ label: 'Insta-bought, moving week', color: '#5f5', pts: H.map((p) => [T(p), p.buyMovingWeek]) }, { label: 'Insta-sold, moving week', color: '#f77', pts: H.map((p) => [T(p), p.sellMovingWeek]) }], 720, 220);
+        const lo = (k) => Math.min(...H.map((p) => p[k])), hi = (k) => Math.max(...H.map((p) => p[k])); h += '<p class="hint">Range: buy ' + mkP(lo('buy')) + ' to ' + mkP(hi('buy')) + ', sell ' + mkP(lo('sell')) + ' to ' + mkP(hi('sell')) + '.</p>';
+        const day = {}; for (const p of H) { const k = new Date(T(p)).toISOString().slice(0, 10); (day[k] ||= []).push(p); }
+        const rows = Object.entries(day).slice(-14).reverse().map(([k, a]) => { const l = a[a.length - 1]; return '<tr><td>' + k + '</td><td>' + coins(Math.min(...a.map((p) => p.sell))) + '</td><td>' + coins(Math.max(...a.map((p) => p.buy))) + '</td><td>' + coins(l.buy) + '</td><td>' + coins(l.sell) + '</td><td>' + Math.round(l.buyMovingWeek).toLocaleString() + '</td><td>' + Math.round(l.sellMovingWeek).toLocaleString() + '</td></tr>'; }).join('');
+        h += '<h4 style="margin:12px 0 4px">By day (last 14 in range)</h4>' + tbl(['Day (UTC)', 'Low sell', 'High buy', 'Close buy', 'Close sell', 'Insta-bought 7d', 'Insta-sold 7d'], rows) + '<p class="hint">The Bazaar has no per-trade sold history anywhere (not in Hypixel\'s API, not in SkyCofl\'s). The closest available data is the price history plus the 7-day insta-buy and insta-sell volumes above.</p>';
+    }
+    return h;
+}
+function mkPaint() {
+    const el = document.getElementById('mk'); if (!el) return;
+    const keep = document.activeElement; const fid = keep && el.contains(keep) ? { id: keep.id, a: keep.selectionStart, b: keep.selectionEnd } : null; const sy = window.scrollY;
+    el.innerHTML = '<div class="mkmode"><button class="tab' + (MK.mode === 'ah' ? ' on' : '') + '" data-mkmode="ah">' + icon('Auction House') + 'Auctions</button><button class="tab' + (MK.mode === 'bz' ? ' on' : '') + '" data-mkmode="bz">' + icon('Bazaar') + 'Bazaar</button></div>' + (MK.mode === 'ah' ? mkAhHtml() + mkResHtml() + (MK.res && MK.res !== 'loading' ? mkChartAh() : '') : mkBzHtml()) + '<p class="hint" style="color:#9aa0aa;margin-top:14px">Source: SkyCofl public API (sky.coflnet.com), third party. Auction data is their live tracking, not read from Hypixel by this site.</p>';
+    if (fid && fid.id) { const n = document.getElementById(fid.id); if (n) { n.focus(); try { n.setSelectionRange(fid.a, fid.b); } catch {} } }
+    window.scrollTo(0, sy);
+}
+function tabMk(s) { if (MK.mode === 'ah' && MK.opts === null) mkLoadOpts().then(mkPaint); if (MK.mode === 'bz') mkBzTags(); setTimeout(mkPaint, 0); return '<section><h3>' + icon('Auction House') + 'Market (SkyCofl)</h3><div id="mk"><p class="hint">Loading...</p></div></section>'; }
+let mkSugT = 0;
+document.addEventListener('input', (e) => {
+    const t = e.target; if (t.dataset?.mkf) { MK.f[t.dataset.mkf] = t.value.trim(); return; }
+    if (t.id === 'mkq') { MK.q = t.value; if (MK.tag) { MK.tag = ''; MK.name = ''; MK.optsFor = null; MK.f = {}; MK.opts = null; mkLoadOpts().then(mkPaint); } clearTimeout(mkSugT); const v = t.value.trim(); mkSugT = setTimeout(async () => { if (v.length < 2) { MK.sug = []; mkPaint(); return; } try { MK.sug = (await mkGet('/item/search/' + encodeURIComponent(v) + '?expectedResults=8')).filter((x) => x.type === 'item'); } catch { MK.sug = []; } mkPaint(); }, 250); }
+    if (t.id === 'mkbq') { MK.bq = t.value; mkPaint(); }
+    if (t.classList?.contains('mkenchq')) { const q = t.value.toLowerCase(); t.parentElement.querySelectorAll('.mkf').forEach((l) => { l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; }); }
+});
+document.addEventListener('change', (e) => { const t = e.target; if (t.dataset?.mkf) MK.f[t.dataset.mkf] = t.value; if (t.id === 'mkorder') { MK.order = t.value; mkSearch(); } });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; const t = e.target; if (t.id === 'mkq') { if (!MK.tag && MK.sug[0]) mkPick(MK.sug[0].id, MK.sug[0].name); else mkSearch(); } else if (t.dataset?.mkf) { MK.f[t.dataset.mkf] = t.value.trim(); mkSearch(); } else if (t.id === 'mkbq') { const q = MK.bq.trim().toLowerCase().replace(/ /g, '_'); const m = MK.bTags?.find((x) => x.toLowerCase() === q) || MK.bTags?.find((x) => x.toLowerCase().includes(q)); if (m) mkBzPick(m); } });
+document.addEventListener('click', (e) => {
+    const z = e.target.closest?.('[data-mkmode],[data-mkpick],[data-mkgo],[data-mkclear],[data-mkdet],[data-mkcopy],[data-mkpage],[data-mkrange],[data-mkbz],[data-mkbrange]'); if (!z) return; const d = z.dataset;
+    if (d.mkmode) { MK.mode = d.mkmode; if (MK.mode === 'bz') mkBzTags(); else if (MK.opts === null) mkLoadOpts().then(mkPaint); mkPaint(); }
+    else if (d.mkpick) { const [id, ...n] = d.mkpick.split('~'); mkPick(id, n.join('~')); }
+    else if (d.mkgo) mkSearch();
+    else if (d.mkclear) { MK.f = {}; mkPaint(); mkSearch(); }
+    else if (d.mkdet) { const u = d.mkdet; if (MK.det[u]) { delete MK.det[u]; mkPaint(); } else { MK.det[u] = 'loading'; mkPaint(); mkGet('/auction/' + u).then((a) => { MK.det[u] = a; }).catch(() => { MK.det[u] = 'err'; }).then(mkPaint); } }
+    else if (d.mkcopy) { copyText('/viewauction ' + d.mkcopy).then((ok) => toast(ok ? 'Copied /viewauction command' : 'Copy failed')); }
+    else if (d.mkpage) { MK.page = Math.max(0, MK.page + Number(d.mkpage)); mkSearch(true); }
+    else if (d.mkrange) { MK.range = d.mkrange; mkHist(); }
+    else if (d.mkbz) { MK.bq = mkBzName(d.mkbz); mkBzPick(d.mkbz); }
+    else if (d.mkbrange) { MK.bRange = d.mkbrange; mkBzHist(); }
+});
+
+
+// ---- Pets tab. Pet heads: NEU-REPO item "TYPE;tier" skull texture (third party repo). Level/price: same nwPet used by the Networth tab (SkyHelper price list).
+const PET_SQ = new Set(); let petST = 0;
+function petSkinQ(k) { if (k in NEU_SKIN || PET_SQ.has(k)) return; PET_SQ.add(k); clearTimeout(petST); petST = setTimeout(async () => { const ks = [...PET_SQ]; await Promise.all(ks.map(async (kk) => { NEU_SKIN[kk] = ''; try { const r = await fetch(NEU + encodeURIComponent(kk) + '.json'); if (!r.ok) return; const nj = await r.json(); if (nj.displayname) NEU_SKINNAME[kk] = nj.displayname; const m = nj.nbttag?.match(/textures:\[0:\{[^}]*?Value:"([^"]+)"/); if (m) NEU_SKIN[kk] = m[1]; } catch {} })); for (const kk of ks) PET_SQ.delete(kk); render(); }, 120); }
+const PET_SORTS = [['rarity', 'Rarity'], ['price', 'Price'], ['level', 'Level'], ['name', 'Name'], ['xp', 'Pet XP'], ['held', 'Held item']];
+function petRows(s) {
+    nwLoad(); if (!NWP) return null;
+    return (s.me.pets_data?.pets || []).map((pd) => { const r = nwPet(pd, NWP); if (!r) return null; const t0 = NW_TIERS.indexOf(pd.tier), boosted = pd.heldItem === 'PET_ITEM_TIER_BOOST' && pd.type !== 'PHOENIX'; const eff = boosted ? t0 + 1 : t0; const lvl = +/\[Lvl (\d+)\]/.exec(r.name)[1]; const base = pd.tier + '_' + pd.type; const nm = r.name.replace(/^\[Lvl \d+\] /, '').replace(/ \u2726$/, ''); return { pd, r, eff, lvl, nm, price: r.price, held: pd.heldItem ? prettyKey(pd.heldItem.replace(/^PET_ITEM_/, '').toLowerCase()) : '', l1: NWP['LVL_1_' + base] ?? null, l100: NWP['LVL_100_' + base] ?? null, l200: NWP['LVL_200_' + base] ?? null }; }).filter(Boolean);
+}
+function tabPets(s) {
+    const ST = s.petSort = s.petSort || { k: 'rarity', d: -1 };
+    let h = '<section><h3>' + icon('Pets') + 'Pets</h3>';
+    if (NWP_ERR) return h + '<p class="empty">Could not load the price list: ' + esc(NWP_ERR) + '</p></section>';
+    const L = petRows(s); if (!L) return h + '<p class="hint">Loading the price list...</p></section>';
+    if (!L.length) return h + '<p class="empty">No pets found (Pets API may be disabled).</p></section>';
+    const cmp = { rarity: (a, b) => a.eff - b.eff || a.lvl - b.lvl, price: (a, b) => a.price - b.price, level: (a, b) => a.lvl - b.lvl, name: (a, b) => a.nm.localeCompare(b.nm), xp: (a, b) => a.pd.exp - b.pd.exp, held: (a, b) => (a.held || '~').localeCompare(b.held || '~') }[ST.k];
+    L.sort((a, b) => (cmp(a, b) || a.nm.localeCompare(b.nm)) * ST.d);
+    const total = L.reduce((t, x) => t + x.price, 0);
+    h += '<p class="hint">' + L.length + ' pets, estimated value ' + coins(total) + ' (same method as the Networth tab). <b>Price</b> = the SkyHelper price list (derived from lowest BINs, third party, loaded ' + esc(NWP_AT.toLocaleTimeString()) + '): the base pet price at this level (interpolated between the level 1 and level 100 listing by XP) plus held item and soulbound skin value, minus pet candy. It is an estimate, not a listing for your exact pet; for real listings use the Market tab (pick the PET item and filter by level, held item and skin). Rarity shown includes a Tier Boost held item. Pet heads come from the NEU repo; skinned pets show the default head.</p>';
+    h += '<div class="bzbar" style="margin:4px 0">' + PET_SORTS.map(([k, n]) => '<button class="tab' + (ST.k === k ? ' on' : '') + '" data-petsort="' + k + '">' + n + (ST.k === k ? (ST.d > 0 ? ' \u25b2' : ' \u25bc') : '') + '</button>').join('') + '</div>';
+    h += '<div class="grid wide">' + L.map((x) => { const pd = x.pd, it = JSON.parse(JSON.stringify(x.r.it)); const col = ['7', 'a', '9', '5', '6', 'd', 'b'][x.eff] || 'f'; it.tag.display.Name = '\u00a7' + col + '[Lvl ' + x.lvl + '] ' + x.nm; it.tag.display.Lore = ['\u00a77Rarity: \u00a7' + col + NW_TIERS[x.eff].replace('_', ' '), '\u00a77Level: \u00a7f' + x.lvl, '\u00a77Pet XP: \u00a7f' + num(pd.exp), pd.heldItem ? '\u00a77Held item: \u00a7f' + prettyKey(pd.heldItem.replace(/^PET_ITEM_/, '').toLowerCase()) : '\u00a78No held item', pd.skin ? '\u00a77Skin: \u00a7f' + prettyKey(pd.skin.toLowerCase()) : '', pd.candyUsed ? '\u00a77Pet candy used: \u00a7f' + pd.candyUsed : '', pd.active ? '\u00a7aACTIVE' : '', '', '\u00a77Price estimate: \u00a76' + num(Math.round(x.price)) + ' coins']; return slotHtml(it); }).join('') + '</div>';
+    h += tbl(['Pet', 'Rarity', 'Level', 'Pet XP', 'Held item', 'Skin', 'Candy', 'Lvl 1 price', 'Lvl 100 price', 'Price (estimate)'], L.map((x) => { const pd = x.pd, col = ['#aaa', '#5f5', '#55f', '#a0a', '#fa0', '#f5f', '#5ff'][x.eff] || '#fff'; return '<tr><td style="text-align:left;color:' + col + '">' + esc(x.nm) + (pd.active ? ' <span style="color:#5f5" title="Active pet">&#9733;</span>' : '') + '</td><td style="text-align:left;color:' + col + '">' + esc(NW_TIERS[x.eff].replace('_', ' ')) + '</td><td>' + x.lvl + '</td><td>' + num(pd.exp) + '</td><td style="text-align:left">' + esc(x.held || '-') + '</td><td style="text-align:left">' + esc(pd.skin ? prettyKey(pd.skin.toLowerCase()) : '-') + '</td><td>' + (pd.candyUsed || 0) + '</td><td>' + coins(x.l1) + '</td><td>' + coins(x.l100) + '</td><td style="color:#fa0"><b>' + coins(x.price) + '</b></td></tr>'; }).join(''));
+    return h + '</section>';
+}
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-petsort]'); if (!b || !STATE) return; const ST = STATE.petSort = STATE.petSort || { k: 'rarity', d: -1 }; const k = b.dataset.petsort; if (ST.k === k) ST.d = -ST.d; else { ST.k = k; ST.d = k === 'name' || k === 'held' ? 1 : -1; } render(); });
+
+
+// ---- Museum tab. Data: NEU-REPO constants/museum.json (itemToXp, children, sets_to_items, armor_to_id, set_exceptions; the same file skyhelper-networth/SkyCrypt use).
+// Cross-check done: its XP matches the Hypixel items resource museum_data (donation_xp / armor_set_donation_xp) for all 496 non-set entries it has, and each set piece lists the same set XP.
+// Milestones: every 100 museum SkyBlock XP = one Museum Milestone (wiki: hypixelskyblock.minecraft.wiki/w/Museum/Milestones, +1% bits multiplier and +2% bank interest each).
+const MUS = { data: null, err: null, p: null }; const MUS_CATS = ['combat', 'farming', 'mining', 'fishing', 'foraging', 'dungeoneering', 'hunting'];
+const MUS_REW = { 3: 'Deluxe Bank Upgrade + Museum Appraisal Service', 5: 'Travel Scroll to Museum', 6: 'Super Deluxe Bank Upgrade', 8: 'The Hex', 10: 'Dust the Fish, Premier Bank Upgrades, Shen\'s Auction (wiki list is cut off, see wiki)', 12: 'Collecting Top Hat Emblem', 14: 'Luxurious Bank Upgrade', 18: 'Palatial Bank Upgrade', 20: 'Eon the Fish, Shen\'s Special', 24: 'Golden Collecting Top Hat Emblem' };
+function musLoad() { if (MUS.data || MUS.err || MUS.p) return; MUS.p = fetch('https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/constants/museum.json').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { MUS.data = d; }).catch((e) => { MUS.err = String(e); }).then(() => { if (STATE?.tab === 'mus') render(); }); }
+function musCompute(s) {
+    const D = MUS.data, X = D.itemToXp, CH = D.children, rev = {}; for (const [a, b] of Object.entries(D.set_exceptions)) rev[b] = a;
+    const norm = (k) => k in X ? k : (rev[k] || k);
+    const donated = new Set((s.museumKeys || []).map(norm)); const unknownKeys = [...donated].filter((k) => !(k in X));
+    const cov = new Set(); for (const k of donated) { let c = k; while (c && !cov.has(c)) { cov.add(c); c = CH[c]; } }
+    let xp = 0; for (const k of cov) xp += X[k] || 0;
+    // everything the player holds (for the "you already own it, donate it" case)
+    const have = new Set(); for (const it of [...s.main, ...s.ender, ...s.talis, ...s.armor, ...s.equip, ...Object.values(s.ward || {}).flat(), ...Object.values(s.eqs || {}).flat(), ...s.bps.flatMap((b) => b.items)]) { const id = it?.tag?.ExtraAttributes?.id; if (id) have.add(D.mapped_ids[id] || id); }
+    const pieces = (k) => D.sets_to_items[k] || null;
+    const priceOf = (id) => { const u = unitPx(s, id); const cc = REC?.recipes?.[id] ? craftCost(s, id, null) : { c: null }; const c = cc.c != null && cc.ok !== false ? cc.c : null; const opts = [u != null ? { p: u, how: 'BIN / Bazaar' } : null, c != null ? { p: c, how: 'Craft' } : null].filter(Boolean).sort((a, b) => a.p - b.p); return opts[0] || null; };
+    const rows = [];
+    for (const k of Object.keys(X)) {
+        if (cov.has(k)) continue;
+        let gain = 0; const covers = []; let c = k; while (c && !cov.has(c)) { gain += X[c] || 0; if (c !== k) covers.push(c); c = CH[c]; }
+        const ps = pieces(k); let price = 0, how = '', owned = false, missing = 0;
+        if (ps) { owned = ps.every((p) => have.has(p)); if (!owned) for (const p of ps) { if (have.has(p)) continue; const r = priceOf(p); if (!r) { missing++; continue; } price += r.p; how = how || r.how; } }
+        else { owned = have.has(k); if (!owned) { const r = priceOf(k); if (r) { price = r.p; how = r.how; } else missing = 1; } }
+        const cat = (RES.items[k]?.museum_data?.category || RES.items[ps?.[0]]?.museum_data?.category || '').toLowerCase();
+        rows.push({ k, ps, gain, covers, price: owned ? 0 : price, how: owned ? 'Already owned: donate it' : how, owned, missing, priced: owned || missing === 0 && (price > 0), per: owned ? 0 : (missing === 0 && price > 0 ? price / gain : null), cat });
+    }
+    return { norm, donated, cov, xp, unknownKeys, rows, X, D };
+}
+const musName = (D, k) => { const ps = D.sets_to_items[k]; const nm = RES.items[k]?.name; return nm ? strip(nm) : prettyName(k) + (ps ? ' (set)' : ''); };
+function tabMus(s) {
+    let h = '<section><h3>' + tabIcon('item/item_frame') + 'Museum</h3>'; musLoad(); nwLoad();
+    if (s.museumKeys == null) return h + '<p class="empty">No museum data (Museum API setting off, or the profile has no museum).</p></section>';
+    if (MUS.err) return h + '<p class="empty">Could not load museum data: ' + esc(MUS.err) + '</p></section>';
+    if (!MUS.data) return h + '<p class="hint">Loading museum data...</p></section>';
+    const m = musCompute(s); const D = m.D, ST = s.musSt = s.musSt || { cat: 'combat', show: 60 };
+    const ms = Math.floor(m.xp / 100), next = (ms + 1) * 100, need = next - m.xp;
+    h += '<div class="rows">' + mrow('Museum SkyBlock XP', '<span style="color:#fa0;font-size:20px">' + num(m.xp) + '</span>', 'of ' + num(D.max_values.total - D.max_values.special) + ' possible from the items in the data (the Special Items category gives no XP)') + mrow('Museum Milestone', '<b>' + ms + '</b>', '+' + ms + '% bits multiplier, +' + (ms * 2) + '% bank interest (wiki: +1% and +2% per milestone)') + mrow('Next milestone ' + (ms + 1), num(need) + ' XP to go', MUS_REW[ms + 1] ? 'Reward: ' + MUS_REW[ms + 1] : '+1% bits, +2% bank interest') + '</div>';
+    h += '<p class="hint">XP per item from NEU-REPO constants/museum.json (checked against the Hypixel items resource: identical for all 496 non-set items and the same set XP per piece). Donating an upgraded item also counts the lower items it replaces (the data\'s "children" links), so those are counted once. This total is <b>computed here, not read from the game</b>: I could not compare it to the in-game number. ' + (m.unknownKeys.length ? 'Donated keys not in the XP data (counted as 0): ' + esc(m.unknownKeys.join(', ')) + '. ' : '') + (D.max_values.total < 4000 ? 'Note: the wiki lists milestones up to 40 (4000 XP), but the items in the data total ' + num(D.max_values.total) + ' XP including the Special category, so the top milestones look unreachable with the current item list (unverified). ' : '') + 'Borrowed items still count as donated.</p>';
+    // GUI
+    h += '<div class="picker">' + MUS_CATS.map((c) => { const ks = Object.keys(m.X).filter((k) => (m.rows.find((r) => r.k === k)?.cat || (RES.items[k]?.museum_data?.category || RES.items[D.sets_to_items[k]?.[0]]?.museum_data?.category || '')).toLowerCase() === c || (!m.rows.find((r) => r.k === k) && (RES.items[k]?.museum_data?.category || RES.items[D.sets_to_items[k]?.[0]]?.museum_data?.category || '').toLowerCase() === c)); const got = ks.filter((k) => m.cov.has(k)).length; return '<button class="tab' + (ST.cat === c ? ' on' : '') + '" data-muscat="' + c + '">' + prettyKey(c) + ' <b style="color:var(--accent)">' + got + '/' + ks.length + '</b></button>'; }).join('') + '</div>';
+    const catOf = (k) => (RES.items[k]?.museum_data?.category || RES.items[D.sets_to_items[k]?.[0]]?.museum_data?.category || '').toLowerCase();
+    const ks = Object.keys(m.X).filter((k) => catOf(k) === ST.cat).sort((a, b) => (m.cov.has(b) ? 1 : 0) - (m.cov.has(a) ? 1 : 0) || (m.X[b] - m.X[a]) || a.localeCompare(b));
+    h += '<div class="grid wide" style="grid-template-columns:repeat(9,48px)">' + ks.map((k) => { const got = m.cov.has(k), direct = m.donated.has(k), r = m.rows.find((x) => x.k === k); const icon0 = D.armor_to_id[k] || k; const tip = '<div style="color:#fa0;font-weight:700">' + esc(musName(D, k)) + '</div><div style="color:#aaa">Museum XP: <span style="color:#fff">' + m.X[k] + '</span></div><div style="color:' + (direct ? '#5f5' : got ? '#8c8' : '#f55') + '">' + (direct ? 'Donated' : got ? 'Counted via a donated upgrade' : 'Not donated') + '</div>' + (r ? (r.owned ? '<div style="color:#5f5">You own it: donate it</div>' : r.per != null ? '<div style="color:#aaa">Price: <span style="color:#fff">' + coins(r.price) + '</span> (' + esc(r.how) + '), ' + coins(r.per) + ' per XP</div>' : '<div style="color:#aaa">No price found (' + (r.missing ? 'some piece unpriced' : 'unobtainable or no data') + ')</div>') : ''); return '<div class="slot has' + (got ? ' maxed' : '') + '" style="' + (got ? '' : 'opacity:.4') + '" data-tip="' + esc(tip) + '">' + productVisual(icon0) + '</div>'; }).join('') + '</div>';
+    // cheapest XP list
+    const ok = m.rows.filter((r) => r.owned || r.per != null).sort((a, b) => (a.owned ? 0 : 1) - (b.owned ? 0 : 1) || (a.per ?? 0) - (b.per ?? 0));
+    const noP = m.rows.length - ok.length;
+    h += '<h4 style="margin:12px 0 4px">Cheapest museum XP (' + ok.length + ' priced, ' + noP + ' without a price)</h4><p class="hint">Not-yet-donated items ranked by coins per SkyBlock XP. Items you already hold come first (free XP). Price = cheaper of Bazaar/lowest BIN (lb.tricked.pro, third party) and craft cost (NEU recipes); sets add up their missing pieces. XP gain includes lower items an upgrade also counts. Unobtainable items and ones with no BIN or recipe have no price and are excluded. Requirements are not checked.</p>';
+    h += tbl(['Item', 'Category', 'XP gained', 'Also counts', 'Price', 'Coins per XP', 'Source'], ok.slice(0, ST.show).map((r) => '<tr><td style="text-align:left">' + esc(musName(D, r.k)) + '</td><td style="text-align:left">' + esc(prettyKey(r.cat)) + '</td><td>+' + r.gain + '</td><td style="text-align:left;color:#aaa">' + esc(r.covers.map((c) => musName(D, c)).join(', ')) + '</td><td>' + (r.owned ? '0' : coins(r.price)) + '</td><td style="color:#fa0">' + (r.owned ? 'free' : coins(r.per)) + '</td><td style="text-align:left">' + esc(r.how) + '</td></tr>').join(''));
+    if (ok.length > ST.show) h += '<button class="tab" data-musmore="1">Show more</button>';
+    // next milestone plan
+    const pr = ok.filter((r) => !r.owned); const free = ok.filter((r) => r.owned);
+    const freeXp = free.reduce((t, r) => t + r.gain, 0);
+    let plan = '', acc = freeXp; const pick = [...free]; for (const r of pr) { if (acc >= need) break; pick.push(r); acc += r.gain; }
+    const single = pr.filter((r) => r.gain >= need).sort((a, b) => a.price - b.price)[0];
+    h += '<h4 style="margin:12px 0 4px">Next milestone (' + (ms + 1) + ' at ' + next + ' XP): ' + num(need) + ' XP to go</h4><p class="hint">Two ways, both estimates. <b>Cheapest single item</b> that covers the gap by itself: ' + (single ? esc(musName(D, single.k)) + ' for ' + coins(single.price) + ' (+' + single.gain + ' XP)' : 'none priced') + '. <b>Cheapest-per-XP bundle</b> (greedy, not a proven optimum): ' + (acc >= need ? pick.map((r) => esc(musName(D, r.k)) + ' (+' + r.gain + (r.owned ? ', owned' : ', ' + coins(r.price)) + ')').join(', ') + ' = ' + coins(pick.reduce((t, r) => t + (r.owned ? 0 : r.price), 0)) + ' for +' + acc + ' XP' : 'not reachable with priced items') + '.</p>';
+    return h + '</section>';
+}
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-muscat],[data-musmore]'); if (!b || !STATE) return; const ST = STATE.musSt = STATE.musSt || { cat: 'combat', show: 60 }; if (b.dataset.muscat) ST.cat = b.dataset.muscat; if (b.dataset.musmore) ST.show += 60; render(); });
+
+// ---- minions
+
+
+// ---- shared helpers: storage, toast, clipboard, autofill dropdown, charts, SkyCofl data (third party, CORS open, no key)
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+function toast(msg) { let t = document.getElementById('toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); } t.textContent = msg; t.className = 'show'; clearTimeout(toast.h); toast.h = setTimeout(() => { t.className = ''; }, 2200); }
+async function copyText(txt) { try { await navigator.clipboard.writeText(txt); return true; } catch { const a = document.createElement('textarea'); a.value = txt; document.body.appendChild(a); a.select(); let ok = false; try { ok = document.execCommand('copy'); } catch {} a.remove(); return ok; } }
+const COFL = 'https://sky.coflnet.com/api';
+const CF = {}; // cache of SkyCofl responses
+function cflGet(path) { if (CF[path] !== undefined) return CF[path]; if (!CF['?' + path]) { CF['?' + path] = 1; fetch(COFL + path).then((r) => r.ok ? r.json() : null).catch(() => null).then((d) => { CF[path] = d; if (CHART && STATE && path.includes(encodeURIComponent(CHART.tag))) render(); if (typeof LAST_ME !== 'undefined' && LAST_ME && HOVER_AH) hoverAt(LAST_ME); if (CF_CB[path]) CF_CB[path](d); }); } return undefined; }
+const CF_CB = {}; let HOVER_AH = false;
+const median = (a) => { const b = a.filter((x) => x != null && isFinite(x)).sort((x, y) => x - y); if (!b.length) return null; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+// autofill dropdown: up to 4 matches (own past searches first, then names from the loaded data)
+const SUG = { el: null, target: null, items: [], i: -1 };
+function sugCandidates(id, v) {
+    const q = v.toLowerCase(); if (!q) return [];
+    const hist = lsGet('hist_' + id, []).filter((h) => h.toLowerCase().includes(q) && h.toLowerCase() !== q);
+    let data = [];
+    if (id === 'ahq' && AH.items.length) { const seen = new Set(); for (const x of AH.items) { const n = x.n.replace(/[\u2726-\u2729\u272a\u272f\u278a-\u278e\u2740-\u2760]+/g, '').replace(/^\[Lvl \d+\]\s*/, '').trim(); const k = n.toLowerCase(); if (k.includes(q) && !seen.has(k)) { seen.add(k); data.push(n); if (data.length > 400) break; } } data.sort((a, b) => (b.toLowerCase().startsWith(q)) - (a.toLowerCase().startsWith(q)) || a.length - b.length); }
+    if (id === 'bzq' && STATE) data = Object.keys(STATE.bazaar.products).map(prettyName).filter((n) => n.toLowerCase().includes(q)).sort((a, b) => (b.toLowerCase().startsWith(q)) - (a.toLowerCase().startsWith(q)) || a.length - b.length);
+    return [...new Set([...hist, ...data])].slice(0, 4);
+}
+function sugShow(inp) {
+    if (!SUG.el) { SUG.el = document.createElement('div'); SUG.el.id = 'sug'; document.body.appendChild(SUG.el); SUG.el.addEventListener('mousedown', (e) => { const d = e.target.closest('[data-sug]'); if (d) { e.preventDefault(); sugPick(+d.dataset.sug); } }); }
+    SUG.target = inp.id; SUG.items = sugCandidates(inp.id, inp.value); SUG.i = -1;
+    if (!SUG.items.length) { SUG.el.style.display = 'none'; return; }
+    const r = inp.getBoundingClientRect();
+    SUG.el.style.cssText = 'display:block;left:' + (r.left + scrollX) + 'px;top:' + (r.bottom + scrollY + 2) + 'px;width:' + Math.max(r.width, 200) + 'px';
+    SUG.el.innerHTML = SUG.items.map((x, k) => '<div data-sug="' + k + '">' + esc(x) + '</div>').join('');
+}
+function sugPick(k) {
+    const v = SUG.items[k]; const inp = document.getElementById(SUG.target); if (!inp || v == null) return;
+    inp.value = v; SUG.el.style.display = 'none'; histAdd(SUG.target, v);
+    if (SUG.target === 'ign') $('#load').click(); else inp.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function histAdd(id, v) { v = (v || '').trim(); if (!v) return; const h = lsGet('hist_' + id, []).filter((x) => x.toLowerCase() !== v.toLowerCase()); h.unshift(v); lsSet('hist_' + id, h.slice(0, 30)); }
+document.addEventListener('input', (e) => { if (['ign', 'ahq', 'bzq'].includes(e.target.id)) setTimeout(() => { const el = document.getElementById(e.target.id); if (el && document.activeElement === el) sugShow(el); }, 0); });
+document.addEventListener('focusin', (e) => { if (['ign', 'ahq', 'bzq'].includes(e.target.id) && e.target.value) sugShow(e.target); });
+document.addEventListener('focusout', (e) => { if (['ign', 'ahq', 'bzq'].includes(e.target.id)) { histAdd(e.target.id, e.target.value); setTimeout(() => { if (SUG.el) SUG.el.style.display = 'none'; }, 150); } });
+document.addEventListener('keydown', (e) => { if (!SUG.el || SUG.el.style.display === 'none' || !['ign', 'ahq', 'bzq'].includes(e.target.id)) return; if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); SUG.i = (SUG.i + (e.key === 'ArrowDown' ? 1 : -1) + SUG.items.length) % SUG.items.length; [...SUG.el.children].forEach((c, k) => c.classList.toggle('on', k === SUG.i)); } else if (e.key === 'Enter' && SUG.i >= 0) { e.preventDefault(); sugPick(SUG.i); } else if (e.key === 'Escape') SUG.el.style.display = 'none'; });
+// SVG line chart. series: [{label,color,pts:[[ms,value],...]}]
+function chartSvg(series, w, h, fmt) { fmt = fmt || coins;
+    const all = series.flatMap((x) => x.pts); if (all.length < 2) return '<p class="empty">Not enough history.</p>';
+    const t0 = Math.min(...all.map((p) => p[0])), t1 = Math.max(...all.map((p) => p[0])); let v0 = Math.min(...all.map((p) => p[1])), v1 = Math.max(...all.map((p) => p[1])); if (v0 === v1) { v0 *= 0.9; v1 *= 1.1; }
+    const L = 62, B = 22, T = 8, R = 8, X = (t) => L + ((t - t0) / (t1 - t0 || 1)) * (w - L - R), Y = (v) => T + (1 - (v - v0) / (v1 - v0)) * (h - T - B);
+    let g = ''; for (let k = 0; k <= 4; k++) { const v = v0 + ((v1 - v0) * k) / 4, y = Y(v); g += '<line x1="' + L + '" x2="' + (w - R) + '" y1="' + y + '" y2="' + y + '" stroke="#2a2d34"/><text x="' + (L - 4) + '" y="' + (y + 4) + '" fill="#8a8f98" font-size="10" text-anchor="end">' + fmt(v) + '</text>'; }
+    const d = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + (t1 - t0 < 3 * 864e5 ? ' ' + new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+    g += '<text x="' + L + '" y="' + (h - 6) + '" fill="#8a8f98" font-size="10">' + d(t0) + '</text><text x="' + (w - R) + '" y="' + (h - 6) + '" fill="#8a8f98" font-size="10" text-anchor="end">' + d(t1) + '</text>';
+    for (const sr of series) g += '<polyline fill="none" stroke="' + sr.color + '" stroke-width="1.6" points="' + sr.pts.map((p) => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ') + '"/>';
+    const data = esc(JSON.stringify(series.map((x) => ({ l: x.label, c: x.color, p: x.pts }))));
+    return '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" data-chart="' + data + '" data-geo="' + [L, T, R, B, w, h, t0, t1, v0, v1].join(',') + '" style="width:100%;max-width:' + w + 'px;background:#15171c;border-radius:4px">' + g + '<line class="xh" y1="' + T + '" y2="' + (h - B) + '" stroke="#888" style="display:none"/></svg><div class="chartread hint" style="min-height:18px"></div><div class="hint">' + series.map((x) => '<span style="color:' + x.color + '">&#9632;</span> ' + esc(x.label)).join(' &nbsp; ') + '</div>';
+}
+document.addEventListener('mousemove', (e) => {
+    const sv = e.target.closest?.('svg.chart'); if (!sv) return;
+    const [L, T, R, B, w, h, t0, t1, v0, v1] = sv.dataset.geo.split(',').map(Number); const rc = sv.getBoundingClientRect(); const x = ((e.clientX - rc.left) / rc.width) * w; if (x < L || x > w - R) return;
+    const t = t0 + ((x - L) / (w - L - R)) * (t1 - t0); const sr = JSON.parse(sv.dataset.chart);
+    const out = sr.map((s2) => { let best = s2.p[0]; for (const p of s2.p) if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; return '<span style="color:' + s2.c + '">' + esc(s2.l) + ' ' + num(best[1]) + '</span>@' + new Date(best[0]).toLocaleString(); }).join(' &nbsp; ');
+    sv.querySelector('.xh').setAttribute('x1', x); sv.querySelector('.xh').setAttribute('x2', x); sv.querySelector('.xh').style.display = ''; sv.nextElementSibling.innerHTML = out;
+});
+let CHART = null; // {kind, tag, title, range}
+function chartHtml() {
+    const c = CHART; if (!c) return '';
+    const ranges = [['day', '24h'], ['week', '7d'], ['month', '30d'], ['full', 'All']];
+    let body;
+    if (c.kind === 'ah') {
+        const d = cflGet('/item/price/' + encodeURIComponent(c.tag) + '/history/' + c.range);
+        if (d === undefined) body = '<p class="hint">Loading price history from SkyCofl...</p>'; else if (!d || !d.length) body = '<p class="empty">No price history for ' + esc(c.tag) + ' (SkyCofl has none, or it is not sold on the AH).</p>';
+        else body = chartSvg([{ label: 'Max', color: '#f55', pts: d.map((p) => [Date.parse(p.time + 'Z'), p.max]) }, { label: 'Avg', color: '#fa0', pts: d.map((p) => [Date.parse(p.time + 'Z'), p.avg]) }, { label: 'Min', color: '#5f5', pts: d.map((p) => [Date.parse(p.time + 'Z'), p.min]) }], 720, 300);
+    } else {
+        const d = cflGet('/bazaar/' + encodeURIComponent(c.tag) + '/history');
+        if (d === undefined) body = '<p class="hint">Loading price history from SkyCofl...</p>'; else if (!d || !d.length) body = '<p class="empty">No Bazaar history for ' + esc(c.tag) + '.</p>';
+        else { const lim = { day: 864e5, week: 7 * 864e5, month: 30 * 864e5, full: 1e15 }[c.range]; const last = Date.parse(d[d.length - 1].timestamp + 'Z'); const f = d.filter((p) => last - Date.parse(p.timestamp + 'Z') <= lim); body = chartSvg([{ label: 'Buy (instant buy)', color: '#fa0', pts: f.map((p) => [Date.parse(p.timestamp + 'Z'), p.buy]) }, { label: 'Sell (instant sell)', color: '#5cf', pts: f.map((p) => [Date.parse(p.timestamp + 'Z'), p.sell]) }], 720, 300); }
+    }
+    return '<div class="bzgui" style="margin-top:10px"><h4>Price history: ' + esc(c.title) + ' <span style="float:right"><a data-chart-close="1" style="cursor:pointer;color:#9aa0aa">close &#10005;</a></span></h4><div style="display:flex;gap:6px;margin-bottom:6px">' + ranges.map(([k, n]) => '<button class="tab' + (c.range === k ? ' on' : '') + '" data-chart-range="' + k + '">' + n + '</button>').join('') + '</div>' + body + '<div class="hint" style="color:#9aa0aa">Source: SkyCofl public API (sky.coflnet.com), third party. Prices are hourly or daily aggregates from their own tracking, not from Hypixel.</div></div>';
+}
+document.addEventListener('click', (e) => {
+    const r = e.target.closest?.('[data-chart-range],[data-chart-close]'); if (!r || !CHART) return;
+    if (r.dataset.chartClose) CHART = null; else CHART.range = r.dataset.chartRange; render();
+});
+
+// ---- Auction House: live data from api.hypixel.net/v2/skyblock/auctions (keyless, paged 1000/page, ~1 min cache; active auctions only)
+const AH = { items: [], loaded: 0, total: 0, started: false, at: 0, nameId: null };
+const AH_CATS = [['weapon', 'Weapons', 'item/diamond_sword'], ['armor', 'Armor', 'item/diamond_chestplate'], ['accessories', 'Accessories', 'item/gold_ingot'], ['consumables', 'Consumables', 'item/golden_apple'], ['blocks', 'Blocks', 'item/brick'], ['misc', 'Tools & Misc', 'item/stick']];
+const AH_SORT = [['low', 'Lowest Price'], ['high', 'Highest Price'], ['end', 'Ending Soon']];
+const AH_TYPE = [['all', 'All'], ['bin', 'BIN Only'], ['auc', 'Auctions Only']];
+const AH_R = ['ALL', 'COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC', 'DIVINE', 'SPECIAL', 'VERY_SPECIAL'];
+const AH_PER = 24;
+async function ahLoad() {
+    if (AH.started) return; AH.started = true;
+    const take = (d) => { for (const a of d.auctions) if (!a.claimed) AH.items.push({ n: a.item_name, l: a.item_lore, t: a.tier, c: a.category, p: a.bin ? a.starting_bid : Math.max(a.highest_bid_amount || 0, a.starting_bid), b: !!a.bin, e: a.end, u: a.uuid, bids: (a.bids || []).length, ib: a.item_bytes }); };
+    try {
+        const f = async (p) => { const r = await fetch('https://api.hypixel.net/v2/skyblock/auctions?page=' + p); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+        const d0 = await f(0); AH.total = d0.totalPages; AH.at = d0.lastUpdated; take(d0); AH.loaded = 1; ahRender();
+        AH.lim = matchMedia('(hover: none)').matches && !AH.all ? Math.min(8, AH.total) : AH.total; let next = 1; const worker = async () => { while (next < AH.lim) { const p = next++; try { take(await f(p)); } catch (e) { AH.err = (AH.err || 0) + 1; } AH.loaded++; if (AH.loaded % 4 === 0 || AH.loaded === AH.lim) ahRender(); } };
+        await Promise.all([worker(), worker(), worker(), worker(), worker()]); ahRender();
+    } catch (e) { AH.fail = String(e); ahRender(); }
+}
+function ahRender() { if (STATE?.tab === 'ah' && !document.activeElement?.matches?.('#ahq,#ahl')) render(); }
+const MSTAR = { '\u278a': 1, '\u278b': 2, '\u278c': 3, '\u278d': 4, '\u278e': 5 };
+function ahStars(n) { let c = (n.match(/\u272a/g) || []).length; for (const ch of n) if (MSTAR[ch]) c = 5 + MSTAR[ch]; return c; }
+function ahKey(x) { if (x.k) return x.k; const ea = x.it?.tag?.ExtraAttributes; let k = ea?.id; if (k === 'PET' && ea.petInfo) { try { const pi = typeof ea.petInfo === 'string' ? JSON.parse(ea.petInfo) : ea.petInfo; k = 'PET_' + pi.type + '_' + (pi.tier || x.t); } catch {} } if (!k) { const pm = /^\[Lvl \d+\]\s*(.+)$/.exec(x.n); k = pm ? 'PET_' + pm[1].trim().toUpperCase().replace(/[^A-Z]+/g, '_') + '_' + x.t : ahItemId(x.n) || x.n.replace(/[\u2726-\u2729\u272a\u278a-\u278e\u272f]+/g, '').trim(); } x.k = k; return k; }
+function ahTag(x) { const k = ahKey(x); if (/^PET_/.test(k)) return k.replace(/_(COMMON|UNCOMMON|RARE|EPIC|LEGENDARY|MYTHIC)$/, ''); return /^[A-Z0-9_;]+$/.test(k) ? k : null; }
+const medTxt = (d, n) => { if (d === undefined) return 'loading...'; if (!d || !d.length) return 'n/a'; const lim = Date.now() - n; return coins(median(d.filter((p) => Date.parse(p.time + 'Z') >= lim).map((p) => p.avg))); };
+// ---- Lowest BIN for a listing: ONE number from other BIN listings of the same item whose value-driving upgrades match (strict), else a relaxed match, else none.
+const GEMRANK = { ROUGH: 1, FLAWED: 2, FINE: 3, FLAWLESS: 4, PERFECT: 5 };
+const AH_CAP = 600; // max same-item listings decoded per comparison (cheapest first)
+const AH_XTRA = ['wood_singularity_count', 'jalapeno_count', 'farming_for_dummies_count', 'mana_disintegrator_count', 'talisman_enrichment', 'tuned_transmission', 'ethermerge', 'power_ability_scroll', 'drill_part_upgrade_module', 'drill_part_fuel_tank', 'drill_part_engine', 'artOfPeaceApplied', 'dye_item', 'skin', 'art_of_war_count', 'rarity_upgrades', 'is_shiny', 'party_hat_color', 'party_hat_emoji'];
+function ahSig(x) {
+    if (x.sig !== undefined) return x.sig; const ea = x.it?.tag?.ExtraAttributes; if (!ea) return null;
+    const unwrap = (v) => v && typeof v === 'object' && !Array.isArray(v) ? (v.quality ?? v.value ?? JSON.stringify(v)) : v;
+    const g = ea.gems || {}, gems = []; for (const [k, v] of Object.entries(g)) { if (/_gem$|^unlocked_slots$/.test(k)) continue; const q = String(unwrap(v)).toUpperCase(); const ty = String(g[k + '_gem'] || k.replace(/_\d+$/, '')).toUpperCase(); if (GEMRANK[q]) gems.push([ty, GEMRANK[q]]); }
+    const ench = {}; for (const [k, v] of Object.entries(ea.enchantments || {})) ench[k] = +v;
+    const attrs = {}; for (const [k, v] of Object.entries(ea.attributes || {})) attrs[k] = +v;
+    const xt = {}; for (const k of AH_XTRA) if (ea[k] !== undefined && ea[k] !== 0 && ea[k] !== '') xt[k] = String(unwrap(ea[k]));
+    let pet = null; if (ea.id === 'PET' && ea.petInfo) { try { const pi = typeof ea.petInfo === 'string' ? JSON.parse(ea.petInfo) : ea.petInfo; pet = { held: pi.heldItem || '', skin: pi.skin || '', lvl: +(/^\[Lvl (\d+)\]/.exec(x.n) || [0, 0])[1] }; } catch {} }
+    x.sig = { stars: +(ea.upgrade_level ?? ea.dungeon_item_level ?? ahStars(x.n)) || 0, reforge: ea.modifier || '', hp: +ea.hot_potato_count || 0, boost: +ea.baseStatBoostPercentage || 0, scrolls: (ea.ability_scroll || []).slice().sort().join(','), ench, attrs, gems, xt, pet };
+    return x.sig;
+}
+function ahSame(a, b, rx) { // true when listing b is comparable to a. rx = relaxed (reforge ignored, wider tolerances)
+    if (a.stars !== b.stars || a.scrolls !== b.scrolls) return false;
+    if (JSON.stringify(a.xt) !== JSON.stringify(b.xt)) return false;
+    if (!rx && a.reforge !== b.reforge) return false;
+    const hb = (v) => Math.min(v, 10), hf = (v) => Math.max(0, v - 10); if (Math.abs(hb(a.hp) - hb(b.hp)) > (rx ? 5 : 2) || Math.abs(hf(a.hp) - hf(b.hp)) > (rx ? 2 : 0)) return false;
+    if (Math.abs(a.boost - b.boost) > (rx ? 10 : 5)) return false;
+    const ka = Object.keys(a.attrs), kb = Object.keys(b.attrs); if ([...new Set([...ka, ...kb])].some((k) => Math.abs((a.attrs[k] || 0) - (b.attrs[k] || 0)) > (rx ? 2 : 1))) return false;
+    const ult = (e) => JSON.stringify(Object.entries(e).filter(([k]) => k.startsWith('ultimate_')).sort()); if (ult(a.ench) !== ult(b.ench)) return false;
+    let tot = 0; for (const k of new Set([...Object.keys(a.ench), ...Object.keys(b.ench)])) { if (k.startsWith('ultimate_')) continue; const d = Math.abs((a.ench[k] || 0) - (b.ench[k] || 0)); if (d > (rx ? 3 : 1)) return false; tot += d; } if (tot > (rx ? 7 : 2)) return false;
+    const gm = (G) => { const m = {}; for (const [t, r] of G) (m[t] ||= []).push(r); for (const t in m) m[t].sort((p, q) => q - p); return m; }; const A = gm(a.gems), B = gm(b.gems); let gd = 0;
+    for (const t of new Set([...Object.keys(A), ...Object.keys(B)])) { const p = A[t] || [], q = B[t] || []; for (let i = 0; i < Math.max(p.length, q.length); i++) { const u = p[i] || 0, v = q[i] || 0; if (u !== v) { if ((u === 5 || v === 5) && (!rx || Math.abs(u - v) > 1)) return false; gd += Math.abs(u - v); } } }
+    if (gd > (rx ? 4 : 1)) return false;
+    if (a.pet || b.pet) { if (!a.pet || !b.pet || a.pet.held !== b.pet.held || a.pet.skin !== b.pet.skin) return false; const d = Math.abs(a.pet.lvl - b.pet.lvl); if (d > (rx ? 5 : (a.pet.lvl >= 100 ? 0 : 2))) return false; }
+    return true;
+}
+async function ahDec(list) { const need = list.filter((y) => y.ib && !y.it && y.it !== null); await Promise.all(need.map(async (y) => { try { const arr = await decodeInventory({ data: y.ib }); y.it = arr[0] || null; } catch { y.it = null; } })); }
+async function ahCompare(x) {
+    if (x.cmp || x.cmpBusy) return; x.cmpBusy = 1;
+    try {
+        const k = ahKey(x); const cands = AH.items.filter((y) => y.b && y.u !== x.u && ahKey(y) === k).sort((p, q) => p.p - q.p);
+        await ahDec([x]); const sa = ahSig(x); if (!sa) { x.cmp = { err: 'no item data' }; return; }
+        let strict = null, relaxed = null, checked = 0;
+        for (let i = 0; i < cands.length && i < AH_CAP && !strict; i += 60) { const ch = cands.slice(i, i + 60); await ahDec(ch); for (const y of ch) { checked++; const sb = ahSig(y); if (!sb) continue; if (!relaxed && ahSame(sa, sb, true)) relaxed = y; if (ahSame(sa, sb, false)) { strict = y; break; } } }
+        x.cmp = { strict, relaxed, checked, total: cands.length, at: AH.loaded };
+    } finally { x.cmpBusy = 0; }
+}
+function ahFoot(x) {
+    const out = ['', '\u00a78----- Lowest BIN of comparable listings (live) -----']; const f = (v) => '\u00a76' + num(v);
+    const stillLoading = !AH.total || AH.loaded < (AH.lim || AH.total);
+    if (x.cmp && x.cmp.at !== AH.loaded && !x.cmpBusy && stillLoading === false && x.cmp.at < (AH.lim || AH.total)) x.cmp = null; // AH finished loading since: recompute
+    if (!x.cmp) { ahCompare(x); out.push('\u00a78Comparing against same-item listings... (move the mouse to refresh)'); }
+    else if (x.cmp.err) out.push('\u00a78' + x.cmp.err);
+    else if (x.cmp.strict) { const y = x.cmp.strict; out.push('\u00a77Comparable lowest BIN: ' + f(y.p), '\u00a78Matches stars, recomb, scrolls, reforge, gems, enchants, hot potatoes (see AH tab note)'); }
+    else if (x.cmp.relaxed) { const y = x.cmp.relaxed; out.push('\u00a77No close match. Loosely comparable lowest BIN: ' + f(y.p), '\u00a78Relaxed: reforge ignored, wider tolerances. Treat as a rough guide.'); }
+    else out.push('\u00a78No comparable listing found (checked ' + (x.cmp.checked || 0) + ' of ' + (x.cmp.total || 0) + ' other listings of this item)');
+    if (x.cmp && !x.cmp.err && x.cmp.checked < x.cmp.total && !x.cmp.strict) out.push('\u00a78Only the ' + x.cmp.checked + ' cheapest same-item listings were checked');
+    if (x.cmp?.strict || x.cmp?.relaxed) out.push('\u00a78Compared listing: /viewauction ' + (x.cmp.strict || x.cmp.relaxed).u);
+    if (stillLoading) out.push('\u00a78AH still loading, number can drop');
+    else if (AH.lim < AH.total) out.push('\u00a78Phone mode: only part of the AH is loaded');
+    const tag = ahTag(x);
+    if (tag) { const dd = cflGet('/item/price/' + encodeURIComponent(tag) + '/history/day'), ww = cflGet('/item/price/' + encodeURIComponent(tag) + '/history/week'); out.push('\u00a77Median 24h (all versions): \u00a76' + medTxt(dd, 864e5), '\u00a77Median 7d (all versions): \u00a76' + medTxt(ww, 7 * 864e5), '\u00a78(median of hourly averages, SkyCofl; ' + esc(tag) + ')'); }
+    else out.push('\u00a78No SkyCofl tag for this item, no median');
+    return out;
+}
+function bzxClick(v) {
+    const [k, x] = v.split('|'); const b = STATE.bz = STATE.bz || { path: [], mode: 'direct', q: '' };
+    if (k === 'psave') { const nm = (prompt('Name for this preset:', b.q || (b.path[2] ? prettyName(b.path[2]) : 'My preset')) || '').trim(); if (nm) { const pr = lsGet('presets_bz', []); pr.push({ name: nm, q: b.q, path: b.path.slice(), mode: b.mode }); lsSet('presets_bz', pr); toast('Preset saved'); } }
+    if (k === 'preset') { const p = lsGet('presets_bz', [])[+x]; if (p) { b.q = p.q; b.path = p.path.slice(); b.mode = p.mode; } }
+    if (k === 'pdel') { const pr = lsGet('presets_bz', []); pr.splice(+x, 1); lsSet('presets_bz', pr); }
+    render();
+}
+function ahClick(v) {
+    const a = STATE.ah, [k, x] = v.split('|');
+    if (k === 'cat') { a.cat = a.cat === x ? '' : x; a.page = 0; }
+    if (k === 'sort') a.sort = AH_SORT[(AH_SORT.findIndex((y) => y[0] === a.sort) + 1) % AH_SORT.length][0];
+    if (k === 'type') a.type = AH_TYPE[(AH_TYPE.findIndex((y) => y[0] === a.type) + 1) % AH_TYPE.length][0];
+    if (k === 'rar') a.rar = AH_R[(AH_R.indexOf(a.rar) + 1) % AH_R.length];
+    if (k === 'pg') a.page = Math.max(0, a.page + (+x));
+    if (k === 'loreonly') a.loreOnly = !a.loreOnly;
+    if (k === 'psave') { const nm = (prompt('Name for this preset:', a.q || a.lore || 'My preset') || '').trim(); if (nm) { const pr = lsGet('presets_ah', []); pr.push({ name: nm, q: a.q, lore: a.lore, loreOnly: a.loreOnly, cat: a.cat, sort: a.sort, type: a.type, rar: a.rar, stars: a.stars || '' }); lsSet('presets_ah', pr); toast('Preset saved'); } }
+    if (k === 'preset') { const p = lsGet('presets_ah', [])[+x]; if (p) Object.assign(a, { q: p.q, lore: p.lore, loreOnly: p.loreOnly, cat: p.cat, sort: p.sort, type: p.type, rar: p.rar, stars: p.stars || '' }); }
+    if (k === 'pdel') { const pr = lsGet('presets_ah', []); pr.splice(+x, 1); lsSet('presets_ah', pr); }
+    if (k === 'copy') { copyText('/viewauction ' + x).then((ok) => toast(ok ? 'Copied /viewauction ' + x.slice(0, 8) + '... paste it in game chat' : 'Copy failed, long-press the auction id in the tooltip')); return; }
+    if (k === 'graph') { const [tag, nm] = x.split('~'); CHART = { kind: 'ah', tag, title: decodeURIComponent(nm), range: 'week' }; }
+    if (k === 'all') { AH.all = true; AH.items = []; AH.loaded = 0; AH.started = false; ahLoad(); }
+    if (k === 'reload') { AH.items = []; AH.loaded = 0; AH.started = false; AH.err = 0; ahLoad(); }
+    if (k !== 'pg' && k !== 'graph' && k !== 'psave') a.page = 0; render();
+}
+function ahItemId(name) {
+    if (!AH.nameId) { AH.nameId = {}; for (const [id, m] of Object.entries(RES.items)) { const n = strip(m.name).toLowerCase(); if (!(n in AH.nameId)) AH.nameId[n] = id; } }
+    let n = name.replace(/[\u2726-\u2729\u272a\u272f\u2740-\u2760]+/g, '').replace(/\[Lvl \d+\]\s*/, '').trim().toLowerCase();
+    const parts = n.split(' ');
+    for (let i = 0; i < Math.min(3, parts.length); i++) { const k = parts.slice(i).join(' '); if (AH.nameId[k]) return AH.nameId[k]; }
+    return null;
+}
+const ahTime = (ms) => { const m = Math.max(0, Math.round((ms - Date.now()) / 60000)); return m >= 1440 ? Math.floor(m / 1440) + 'd ' + Math.floor((m % 1440) / 60) + 'h' : m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm'; };
+const AH_RC = { COMMON: '#fff', UNCOMMON: '#5f5', RARE: '#55f', EPIC: '#a0a', LEGENDARY: '#fa0', MYTHIC: '#f5f', DIVINE: '#5ff', SPECIAL: '#f55', VERY_SPECIAL: '#f55' };
+const AH_STARS = [['', 'Stars: off'], ['\u272a', '\u272a (1)'], ['\u272a\u272a', '\u272a\u272a (2)'], ['\u272a\u272a\u272a', '\u272a\u272a\u272a (3)'], ['\u272a\u272a\u272a\u272a', '\u272a\u272a\u272a\u272a (4)'], ['\u272a\u272a\u272a\u272a\u272a', '5 stars (no master star)'], ['\u272a\u272a\u272a\u272a\u272a\u278a', '5 + master \u278a'], ['\u272a\u272a\u272a\u272a\u272a\u278b', '5 + master \u278b'], ['\u272a\u272a\u272a\u272a\u272a\u278c', '5 + master \u278c'], ['\u272a\u272a\u272a\u272a\u272a\u278d', '5 + master \u278d'], ['\u272a\u272a\u272a\u272a\u272a\u278e', '5 + master \u278e']];
+// Effective search text: the stars go right after the typed name with exactly one space (none added if the text already ends in a space; none needed if the box is empty)
+const ahEffQ = (q, st) => !st ? q : (q === '' || /\s$/.test(q)) ? q + st : q + ' ' + st;
+// A star search must match the exact star count: the character after the stars may not be another star or a master-star glyph
+const ahNameHas = (n, eff, st) => { const nl = n.toLowerCase(); if (!st) return nl.includes(eff); let i = nl.indexOf(eff); while (i >= 0) { const nx = nl[i + eff.length], pv = i > 0 ? nl[i - 1] : ''; if ((!nx || !/[\u272a\u278a-\u278e]/.test(nx)) && !/[\u272a\u278a-\u278e]/.test(pv)) return true; i = nl.indexOf(eff, i + 1); } return false; };
+const show0 = (L, a) => L.slice(a.page * AH_PER, (a.page + 1) * AH_PER);
+function tabAh(s) {
+    s.ah = s.ah || { cat: '', sort: 'low', type: 'bin', rar: 'ALL', q: '', lore: '', loreOnly: false, page: 0 }; const a = s.ah; ahLoad();
+    const st = a.stars || '', q = ahEffQ(a.q, st).toLowerCase(); const lq = (a.lore || '').toLowerCase().trim(); const loreHit = (x) => !!lq && strip(x.l || '').toLowerCase().includes(lq);
+    let L = AH.items.filter((x) => (!a.cat || x.c === a.cat) && (a.type === 'all' || (a.type === 'bin') === x.b) && (a.rar === 'ALL' || x.t === a.rar) && (!q || ahNameHas(x.n, q, st)) && (!(a.loreOnly && lq) || loreHit(x)));
+    L = a.sort === 'end' ? L.sort((x, y) => x.e - y.e) : L.sort((x, y) => (a.sort === 'low' ? x.p - y.p : y.p - x.p));
+    const pages = Math.max(1, Math.ceil(L.length / AH_PER)); a.page = Math.min(a.page, pages - 1);
+    const show = show0(L, a);
+    const need = show.filter((x) => x.ib && !x.it && !x.dec); if (need.length) { for (const x of need) x.dec = 1; Promise.all(need.map(async (x) => { try { const arr = await decodeInventory({ data: x.ib }); x.it = arr[0] || null; } catch { x.it = null; } })).then(() => neuModels(need.map((x) => x.it).filter(Boolean)).catch(() => {})).then(() => { if (STATE?.tab === 'ah') render(); }); }
+    const status = AH.fail ? 'Could not load auctions: ' + esc(AH.fail) : (AH.loaded < (AH.lim || AH.total) || !AH.total ? 'Loading auctions: page ' + AH.loaded + '/' + (AH.total || '?') + '...' : AH.items.length.toLocaleString() + ' active auctions' + (AH.err ? ' (' + AH.err + ' pages failed)' : '') + ', data as of ' + new Date(AH.at).toLocaleTimeString() + (AH.lim < AH.total ? '. Phone mode: only ' + AH.lim + ' of ' + AH.total + ' pages loaded to save data (about ' + Math.round(AH.lim * 2.3) + ' MB), so this is a partial slice of the AH, not the full lowest BIN. Tap Load all for everything (about 100 MB)' : ''));
+    let h = '<section><h3>' + icon('Auction House') + 'Auction House</h3><p class="hint">' + status + '. Source: the public Hypixel auctions endpoint (active, unclaimed auctions only; refreshes about every minute; ended auctions are not in it). Prices: BIN = buy-it-now price, otherwise the highest bid or starting bid. Hover for lore. Item art is matched by name (reforge and star prefixes stripped), so some items show a letter tile.</p>';
+    h += '<details class="hint" style="margin:6px 0"><summary>How the "comparable lowest BIN" in item hovers works</summary><p>For the hovered listing it takes every <b>other BIN listing of the same item</b> (same SkyBlock id, same pet type and rarity) and decodes each one\'s item data. A listing counts as comparable only if it matches on <b>all</b> of these: stars (including master stars), ability scrolls (the exact set, so 2 of 3 scrolls never matches 3 of 3), recombobulator, ultimate enchant (name and level), power scroll, Art of War, hot potato books (up to 10 within 2, fuming books exact), reforge, applied extras (Wood Singularity, Jalapeno, Farming for Dummies, Mana Disintegrator, enrichment, Ethermerge, Tuned Transmission, drill parts, dye, skin), Kuudra attributes (levels within 1), dungeon stat boost (within 5%), gemstones (no Perfect mismatch, at most one gem one quality off), and the rest of the enchants (each within 1 level, total difference at most 2 levels). Pets also need the same held item and skin and a level within 2 (exact at 100+). The number shown is the <b>cheapest comparable listing</b>. If none matches, a relaxed pass ignores the reforge and widens the tolerances (labelled "loosely comparable"). If that finds nothing it says so; it never falls back to "same stars or higher". It checks the cheapest 600 same-item listings at most. The tolerances are my own choices, not a published rule.</p></details>';
+    h += '<div class="bzbar"><input id="ahq" placeholder="Search auctions" value="' + esc(a.q) + '" style="width:260px"><button class="tab" data-clr="ahq" title="Clear search">&#10005; Clear</button><select id="ahstars" title="Add stars to the search: they are placed one space after the item name (no extra space if you already typed one), and the star count must match exactly">' + AH_STARS.map(([v, t]) => '<option value="' + v + '"' + ((a.stars || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' + [['sort', 'Sort: ' + AH_SORT.find((y) => y[0] === a.sort)[1]], ['type', 'Type: ' + AH_TYPE.find((y) => y[0] === a.type)[1]], ['rar', 'Rarity: ' + (a.rar === 'ALL' ? 'All' : a.rar.replace('_', ' '))], ['reload', 'Reload']].concat(AH.lim < AH.total ? [['all', 'Load all']] : []).map(([k, n]) => '<button class="tab" data-ah="' + k + '">' + n + '</button>').join('') + '</div>';
+    const pr = lsGet('presets_ah', []);
+    h += '<div class="bzbar"><input id="ahl" placeholder="Lore search (highlights matching items)" value="' + esc(a.lore || '') + '" style="width:300px"><button class="tab" data-clr="ahl" title="Clear lore search">&#10005; Clear</button><button class="tab' + (a.loreOnly ? ' on' : '') + '" data-ah="loreonly">Only matches</button>' + (lq ? '<span class="hint">' + L.filter(loreHit).length.toLocaleString() + ' of ' + L.length.toLocaleString() + ' results match, ' + show0(L, a).filter(loreHit).length + ' on this page</span>' : '') + '</div>';
+    h += '<div class="bzbar"><span class="hint">Presets:</span>' + pr.map((p, i) => '<span class="chip"><a data-ah="preset|' + i + '">' + esc(p.name) + '</a><a data-ah="pdel|' + i + '" title="Delete">&#10005;</a></span>').join('') + '<button class="tab" data-ah="psave">+ Save current search</button></div>';
+    h += '<div class="bzgui"><h4>Auction Browser' + (a.cat ? ' &#10142; ' + AH_CATS.find((c) => c[0] === a.cat)[1] : '') + '</h4><div class="bzgrid" style="margin-bottom:6px">' + AH_CATS.map(([k, n, ic]) => '<div class="bzslot" data-ah="cat|' + k + '" style="' + (a.cat === k ? 'outline:2px solid #ff5;' : '') + '" data-tip="' + esc('<div style="color:#fa0;font-weight:700">' + n + '</div><div style="color:#aaa">' + AH.items.filter((x) => x.c === k).length.toLocaleString() + ' auctions</div><div style="color:#ff5">Click to filter</div>') + '">' + tabIcon(ic) + '</div>').join('') + '</div>';
+    h += '<div class="bzgrid ahgrid">' + show.map((x) => {
+        const id = ahItemId(x.n); const real = x.it && x.it.tag ? x.it : null; const it = real ? { ...real, tag: { ...real.tag } } : id ? fakeItem(id, x.n) : { Count: 1, tag: { ExtraAttributes: { id: '?' }, display: { Name: x.n } } };
+        const baseLore = real?.tag?.display?.Lore; const baseName = real?.tag?.display?.Name;
+        it.tag.display = { Name: baseName || '\u00a7' + ({ COMMON: 'f', UNCOMMON: 'a', RARE: '9', EPIC: '5', LEGENDARY: '6', MYTHIC: 'd', DIVINE: 'b', SPECIAL: 'c', VERY_SPECIAL: 'c' }[x.t] || 'f') + x.n, Lore: (baseLore || (x.l || '').split('\n')).concat(['', '\u00a77Seller price: \u00a76' + num(x.p) + ' coins', '\u00a77' + (x.b ? 'Buy it now' : 'Bids: \u00a7f' + x.bids) , '\u00a77Ends in: \u00a7e' + ahTime(x.e), '\u00a78/viewauction ' + x.u.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')]) };
+        const rid = ++regN; it.__foot = () => ahFoot(x); REG.set(rid, it); const tg = ahTag(x);
+        return '<div class="slot has' + (loreHit(x) ? ' hl' : '') + '" data-r="' + rid + '" data-ah="copy|' + x.u + '" title="Click to copy /viewauction" style="position:relative;cursor:pointer;width:auto;height:auto;flex-direction:column;padding:6px;gap:3px;min-height:92px;justify-content:flex-start">' + visual(it) + '<span style="font-size:11px;line-height:1.1;text-align:center;color:' + (AH_RC[x.t] || '#fff') + '">' + esc(x.n) + '</span><span style="font-size:12px;color:#fa0;font-weight:700">' + coins(x.p) + '</span><span style="font-size:10px;color:#555">' + (x.b ? 'BIN' : 'Bid') + ' &middot; ' + ahTime(x.e) + '</span>' + (tg ? '<span class="gbtn" data-ah="graph|' + esc(tg) + '~' + encodeURIComponent(x.n.replace(/[^\w \[\]\-\']/g, '')) + '" title="Price history">&#128200;</span>' : '') + '</div>';
+    }).join('') + '</div>' + (CHART && CHART.kind === 'ah' ? chartHtml() : '');
+    h += '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;color:#c9ccd3"><button class="tab" data-ah="pg|-1">&larr; Previous</button><span>Page ' + (a.page + 1) + ' / ' + pages + ' (' + L.length.toLocaleString() + ' results)</span><button class="tab" data-ah="pg|1">Next &rarr;</button></div></div></section>';
+    return h;
+}
+
+// ---- Money & Dailies. Stage 1: stats and daily states straight from the API. Day stamps are UTC days since epoch; the real reset time is UNVERIFIED.
+const prettyKey = (k) => String(k).replace(/^toggle_/, '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+const todayStamp = () => Math.floor(Date.now() / 864e5);
+const dayOf = (st) => new Date(st * 864e5).toISOString().slice(0, 10);
+const when = (ms) => ms ? new Date(ms).toLocaleString() : 'never';
+const mrow = (name, val, detail, tip) => '<div class="row"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span class="name">' + name + '</span><span class="val">' + val + '</span><span class="detail">' + (detail || '') + '</span></div>';
+function dailyState(stamp, count, cap) { const t = todayStamp(); const fresh = stamp === t; return { fresh, n: fresh ? count : 0, ready: (fresh ? count : 0) < cap, note: fresh ? 'today (day ' + stamp + ')' : 'last recorded day ' + stamp + ' (' + dayOf(stamp) + '), so 0 today by the stamp' }; }
+
+// ---- HotM / HotF tree GUI. Layout, max levels, powder types, cost and effect formulas: NEU-REPO constants/hotmlayout.json and hotflayout.json (the formulas are small lisp expressions, evaluated below).
+// Cross-check: max levels for the 35 HotM perks that SkyCrypt's src/constants/hotm.js also lists match NEU exactly. Upgrade cost follows SkyCrypt: cost = f(current level) as NEU writes it.
+// Not verifiable: prerequisite links between nodes (NEU has none), so "locked" here only means level 0, not "cannot be unlocked yet". Peak of the Mountain tier (potm) is not read from the API and is assumed 0.
+const TREES = { hotm: null, hotf: null };
+Promise.all([fetch('hotm-layout.json').then((r) => r.json()), fetch('hotf-layout.json').then((r) => r.json())]).then(([a, b]) => { TREES.hotm = a; TREES.hotf = b; if (STATE?.tab === 'overview') render(); }).catch(() => { TREES.err = true; });
+function lispParse(src) { const t = String(src).match(/"[^"]*"|\(|\)|'|[^\s()']+/g) || []; let i = 0; const rd = () => { const x = t[i++]; if (x === '(') { const l = []; while (t[i] !== ')') l.push(rd()); i++; return l; } if (x === "'") return rd(); if (x[0] === '"') return { s: x.slice(1, -1) }; if (x[0] === ':') return { k: x.slice(1) }; if (!isNaN(Number(x))) return Number(x); return x; }; return rd(); }
+function lispEval(e, env, fns) {
+    if (typeof e === 'number') return e; if (e.s !== undefined) return e.s; if (e.k !== undefined) return e.k;
+    if (typeof e === 'string') { if (e === 'true') return true; if (e === 'false') return false; if (e in env) return env[e]; return e; }
+    const [h, ...a] = e; const ev = (x) => lispEval(x, env, fns);
+    switch (h) {
+        case 'if': return ev(a[0]) ? ev(a[1]) : (a[2] !== undefined ? ev(a[2]) : ''); case 'lt': return ev(a[0]) < ev(a[1]); case 'gt': return ev(a[0]) > ev(a[1]); case '=': return ev(a[0]) === ev(a[1]);
+        case '+': return a.reduce((s, x) => s + ev(x), 0); case '*': return a.reduce((s, x) => s * ev(x), 1); case '-': return a.length === 1 ? -ev(a[0]) : ev(a[0]) - ev(a[1]); case '/': return ev(a[0]) / ev(a[1]);
+        case 'pow': return Math.pow(ev(a[0]), ev(a[1])); case 'round': return Math.round(ev(a[0])); case 'floor': return Math.floor(ev(a[0])); case 'list.new': return a.map(ev); case 'list.at': return ev(a[0])[ev(a[1])];
+        default: { const f = fns[h]; if (!f) throw new Error('lisp: ' + h); const env2 = { ...env }; f.params.forEach((p, k) => { env2[p] = ev(a[k]); }); return lispEval(f.body, env2, fns); }
+    }
+}
+function lispFns(prelude) { const fns = {}; for (const p of prelude) { const d = lispParse(p); if (d[0] === 'defun') fns[d[1]] = { params: d[2], body: d[3] }; } return fns; }
+const lispTry = (src, env, fns) => { try { return lispEval(lispParse(src), env, fns); } catch (e) { return null; } };
+const fmtN = (v) => typeof v === 'number' ? (Number.isInteger(v) ? v.toLocaleString() : String(Math.round(v * 100) / 100)) : String(v ?? '');
+function treeNodeTip(T, fns, id, pk, level, extra) {
+    const max = pk.maxLevel, shown = Math.max(level, 1); const env = { level: shown, level0: level, maxLevel: max, potm: 0 };
+    const col = level >= max ? 'a' : level > 0 ? 'a' : 'c'; let out = '\u00a7' + col + pk.name + (pk.isAbility ? ' \u00a76(Ability)' : '') + '\n\u00a77Level ' + level + '\u00a78/' + max + (level === 0 ? ' \u00a7c(not unlocked)' : level >= max ? ' \u00a7a(MAXED)' : '') + '\n';
+    const vals = { stat: pk.stat ? lispTry(pk.stat, env, fns) : null }; for (const k of Object.keys(pk)) if (/^stat[A-Z]/.test(k)) vals[k] = lispTry(pk[k], env, fns);
+    const sub = (l) => l.replace(/\{(\w+)\}/g, (m, k) => k === 'level' ? String(shown) : k in vals ? fmtN(vals[k]) : m);
+    for (const l of pk.lore || []) { if (typeof l === 'string') out += '\n' + sub(l); else if (!l.onlyIf || lispTry(l.onlyIf, env, fns)) out += '\n' + sub(l.text); }
+    if (level < max) {
+        const pw = typeof pk.powder === 'string' && pk.powder[0] === '(' ? lispTry(pk.powder, { ...env, level }, fns) : pk.powder; const cost = pk.cost ? lispTry(pk.cost, { ...env, level }, fns) : null;
+        const line = T.powders?.[pw]?.costLine;
+        out += '\n\n' + (cost !== null && cost !== '' && line ? line.replace('{cost}', fmtN(Math.floor(cost))) : '\u00a77Cost: \u00a78not in source for this node');
+    }
+    out += '\n\n\u00a78Source: NEU-REPO layout. Prerequisites not verified.';
+    return out + (extra || '');
+}
+function treeGui(which, nodes, whichLabel) {
+    const D = TREES[which]; if (!D) return TREES.err ? '<p class="empty">Could not load the tree layout.</p>' : '<p class="hint">Loading tree layout...</p>';
+    const T = D[which], fns = lispFns(D.prelude), perks = T.perks, ids = Object.keys(perks);
+    const maxY = Math.max(...ids.map((i) => perks[i].y)), maxX = Math.max(...ids.map((i) => perks[i].x));
+    const itemOf = (pk, level) => { const r = lispTry(pk.item, { level0: level, maxLevel: pk.maxLevel, level, potm: 0 }, fns); return typeof r === 'string' ? r.toLowerCase() : 'barrier'; };
+    const at = {}; ids.forEach((i) => { at[pk_key(perks[i])] = i; }); function pk_key(p) { return p.x + ',' + p.y; }
+    let h = '<div class="tgrid" style="grid-template-columns:repeat(' + (maxX + 1) + ',56px)">';
+    for (let y = maxY; y >= 0; y--) for (let x = 0; x <= maxX; x++) {
+        const id = at[x + ',' + y]; if (!id) { h += '<div class="tcell empty"></div>'; continue; }
+        const pk = perks[id], lv = Number(nodes[id] || 0), f = itemOf(pk, lv);
+        const cands = ['item/' + f, 'block/' + f, 'block/' + f + '_side', 'block/' + f + '_top', 'block/' + f.replace(/_(button|sapling)$/, '_planks')].map(texUrl);
+        h += '<div class="tcell ' + (lv >= pk.maxLevel ? 'max' : lv > 0 ? 'on' : 'off') + (pk.isAbility ? ' abil' : '') + '" data-tip="' + esc(mc(treeNodeTip(T, fns, id, pk, lv)).replace(/\n/g, '<br>')) + '">' + imgTag(cands, { ini: pk.name[0], col: '#888', id }) + '<span class="tlv">' + (lv > 0 ? lv : '') + '</span></div>';
+    }
+    h += '</div>';
+    const un = Object.keys(nodes).filter((k) => !k.startsWith('toggle_') && !perks[k] && nodes[k]);
+    if (un.length) h += '<p class="hint">Nodes in your data that the layout source does not have: ' + un.map((k) => esc(prettyKey(k)) + ' ' + nodes[k]).join(', ') + '.</p>';
+    return h;
+}
+
+// ---- Networth. Method = SkyHelper networth (github.com/Altpapier/skyhelper-networth, MIT), which SkyCrypt also uses: base item price + each modifier priced at a fraction ("application worth") of its market price.
+// Prices = SkyHelperBot/Prices pricesV2.json (third party, community maintained, not Hypixel). Multipliers and rules below are copied from that library's source files. PARTIAL port: see NW_NOT_PORTED.
+const NW_URL = 'https://raw.githubusercontent.com/SkyHelperBot/Prices/main/pricesV2.json';
+let NWP = null, NWP_ERR = null, NWP_AT = null;
+function nwLoad() { if (NWP || NWP_ERR || nwLoad.p) return; nwLoad.p = fetch(NW_URL).then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { NWP = d; NWP_AT = new Date(); }).catch((e) => { NWP_ERR = String(e); }).then(() => { if (STATE?.tab === 'nw' || STATE?.tab === 'money' || STATE?.tab === 'pets') { STATE.nw = null; render(); } }); }
+const NW_AW = { silex: 0.75, essence: 0.75, enchantmentUpgrades: 0.8, recombobulator: 0.8, enchantments: 0.85, masterStar: 1, gemstone: 1, hotPotatoBook: 1, fumingPotatoBook: 0.6, reforge: 1 };
+const NW_ENW = { COUNTER_STRIKE: 0.2, BIG_BRAIN: 0.35, ULTIMATE_INFERNO: 0.35, OVERLOAD: 0.35, ULTIMATE_SOUL_EATER: 0.35, ULTIMATE_FATAL_TEMPO: 0.65 };
+const NW_BLOCK = { BONE_BOOMERANG: ['OVERLOAD', 'POWER', 'ULTIMATE_SOUL_EATER'], DEATH_BOW: ['OVERLOAD', 'POWER', 'ULTIMATE_SOUL_EATER'], GARDENING_AXE: ['REPLENISH'], GARDENING_HOE: ['REPLENISH'], ADVANCED_GARDENING_AXE: ['REPLENISH'], ADVANCED_GARDENING_HOE: ['REPLENISH'] };
+const NW_STACKING = ['EXPERTISE', 'COMPACT', 'ABSORB', 'CULTIVATING', 'CHAMPION', 'HECATOMB', 'TOXOPHILITE'];
+const NW_MS = ['FIRST_MASTER_STAR', 'SECOND_MASTER_STAR', 'THIRD_MASTER_STAR', 'FOURTH_MASTER_STAR', 'FIFTH_MASTER_STAR'];
+const NW_RECOMB_CATS = ['ACCESSORY', 'NECKLACE', 'GLOVES', 'BRACELET', 'BELT', 'CLOAK', 'VACUUM'];
+const NW_RECOMB_IDS = ['DIVAN_HELMET', 'DIVAN_CHESTPLATE', 'DIVAN_LEGGINGS', 'DIVAN_BOOTS', 'FERMENTO_HELMET', 'FERMENTO_CHESTPLATE', 'FERMENTO_LEGGINGS', 'FERMENTO_BOOTS', 'SHADOW_ASSASSIN_CLOAK', 'STARRED_SHADOW_ASSASSIN_CLOAK'];
+const NW_SLOTS = ['COMBAT', 'OFFENSIVE', 'DEFENSIVE', 'MINING', 'UNIVERSAL', 'CHISEL'];
+const NW_TURBO = [{ i: 'TURBO_GOURD', t: 6, once: 1 }, { i: 'ENCHANTED_TURBO_GOURD', t: 7, once: 1 }];
+const NW_UP = { SCAVENGER: [{ i: 'GOLDEN_BOUNTY', t: 6 }], PESTERMINATOR: [{ i: 'PESTHUNTING_GUIDE', t: 6 }], LUCK_OF_THE_SEA: [{ i: 'GOLD_BOTTLE_CAP', t: 7 }], PISCARY: [{ i: 'TROUBLED_BUBBLE', t: 7 }], FRAIL: [{ i: 'SEVERED_PINCER', t: 7 }], SPIKED_HOOK: [{ i: 'OCTOPUS_TENDRIL', t: 7 }], CHARM: [{ i: 'CHAIN_END_TIMES', t: 6 }], SMITE: [{ i: 'SEVERED_HAND', t: 7 }], ENDER_SLAYER: [{ i: 'ENDSTONE_IDOL', t: 7 }], BANE_OF_ARTHROPODS: [{ i: 'ENSNARED_SNAIL', t: 7 }], VENOMOUS: [{ i: 'FATEFUL_STINGER', t: 7 }], THORNS: [{ i: 'PRICKLY_CREEPER', t: 4 }], SCUBA: [{ i: 'VIBRANT_CORAL', t: 6 }], FOREST_PLEDGE: [{ i: 'WATER_HYACINTH', t: 6 }], KARMA: [{ i: 'FORESTS_FAVOR', t: 6 }], STEALTH: [{ i: 'DISTANT_ECHO', t: 6 }], BUTCHER: [{ i: 'NATURE_SPIRIT', t: 7 }], CRITICAL: [{ i: 'POINTY_EYE', t: 7 }] };
+['WHEAT', 'CARROT', 'POTATO', 'PUMPKIN', 'MELON', 'MUSHROOMS', 'COCOA', 'CACTI', 'CANE', 'WARTS', 'SUNFLOWER', 'MOONFLOWER', 'ROSE'].forEach((c) => { NW_UP['TURBO_' + c] = NW_TURBO; });
+const NW_REFORGES_URL = 'https://raw.githubusercontent.com/Altpapier/skyhelper-networth/HEAD/constants/reforges.js';
+let NW_REF = null; fetch(NW_REFORGES_URL).then((r) => r.text()).then((t) => { const m = t.match(/const REFORGES = (\{[\s\S]*?\n\});/); if (m) NW_REF = Function('return (' + m[1] + ')')(); }).catch(() => { });
+const NW_NOT_PORTED = 'Prestige items (only used when the item has no price of its own), Shen\'s Auction, Midas weapons, Pickonimbus, Avarice coins, duplicate-modifier removal for Safari Belt';
+function nwStar(P, ups, calc) { let tot = 0; ups.forEach((u, idx) => { for (const c of (Array.isArray(u) ? u : [u])) { const pr = c.essence_type ? P['ESSENCE_' + c.essence_type] : P[c.item_id]; if (!pr) continue; const v = (c.amount || 0) * pr * (c.essence_type ? NW_AW.essence : 1); tot += v; calc.push({ t: 'Star ' + (idx + 1), id: c.essence_type ? c.essence_type + ' essence' : c.item_id, p: v }); } }); return tot; }
+const NW_ENRICH = ['CRITICAL_CHANCE', 'CRITICAL_DAMAGE', 'DEFENSE', 'HEALTH', 'INTELLIGENCE', 'MAGIC_FIND', 'WALK_SPEED', 'STRENGTH', 'ATTACK_SPEED', 'FEROCITY', 'SEA_CREATURE_CHANCE'].map((x) => 'TALISMAN_ENRICHMENT_' + x);
+const NW_TIERS = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC', 'DIVINE', 'SPECIAL', 'VERY_SPECIAL', 'ULTIMATE'];
+// Counted-item handlers from skyhelper-networth/calculators/handlers, constants from constants/applicationWorth.js
+const NW_COUNTED = [['sack_pss', 'POCKET_SACK_IN_A_SACK', 0.7], ['wood_singularity_count', 'WOOD_SINGULARITY', 0.5], ['jalapeno_count', 'JALAPENO_BOOK', 0.8], ['polarvoid', 'POLARVOID_BOOK', 1], ['farming_for_dummies_count', 'FARMING_FOR_DUMMIES', 0.5], ['mana_disintegrator_count', 'MANA_DISINTEGRATOR', 0.8], ['tuned_transmission', 'TRANSMISSION_TUNER', 0.7], ['art_of_war_count', 'THE_ART_OF_WAR', 0.6], ['artOfPeaceApplied', 'THE_ART_OF_PEACE', 0.8], ['levelable_overclocks', 'OVERCLOCKER_3000', 0.9]];
+function nwExtra(ea, P, add, id, nc) {
+    const arr = (v) => Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []);
+    for (const sc of arr(ea.ability_scroll)) add('Ability scroll', sc, (P[String(sc).toUpperCase()] ?? 0) * 1);
+    if (ea.power_ability_scroll) add('Gemstone power scroll', ea.power_ability_scroll, (P[ea.power_ability_scroll] ?? 0) * 0.5);
+    for (const [k, pid, w] of NW_COUNTED) { const n = Number(ea[k]); if (n > 0) add(pid, 'x' + n, (P[pid] ?? 0) * n * w); }
+    if (ea.divan_powder_coating > 0) add('Divan powder coating', 'DIVAN_POWDER_COATING', (P.DIVAN_POWDER_COATING ?? 0) * 0.8);
+    if (ea.talisman_enrichment) { const mn = Math.min(...NW_ENRICH.map((x) => P[x] ?? Infinity)); if (mn !== Infinity) add('Enrichment', String(ea.talisman_enrichment).toUpperCase(), mn * 0.5); }
+    if (ea.dye_item && !nc) add('Dye', ea.dye_item, (P[String(ea.dye_item).toUpperCase()] ?? 0) * 0.9);
+    if (!nc && ea.runes && typeof ea.runes === 'object' && !String(id).startsWith('RUNE')) { const e = Object.entries(ea.runes)[0]; if (e) { const rid = 'RUNE_' + e[0] + '_' + e[1]; if (P[rid]) add('Rune', rid, P[rid] * 0.6); } }
+    for (const t of ['drill_part_upgrade_module', 'drill_part_fuel_tank', 'drill_part_engine']) if (ea[t]) add('Drill part', String(ea[t]).toUpperCase(), (P[String(ea[t]).toUpperCase()] ?? 0) * 1);
+    for (const t of ['line', 'hook', 'sinker']) if (ea[t]?.part) add('Rod part', String(ea[t].part).toUpperCase(), (P[String(ea[t].part).toUpperCase()] ?? 0) * 1);
+    if (ea.ethermerge) add('Etherwarp conduit', 'ETHERWARP_CONDUIT', (P.ETHERWARP_CONDUIT ?? 0) * 1);
+    if (id === 'PULSE_RING' && ea.thunder_charge > 0) { const n = Math.floor(Math.min(ea.thunder_charge, 5000000) / 50000); add('Thunder charge', 'THUNDER_IN_A_BOTTLE x' + n, (P.THUNDER_IN_A_BOTTLE ?? 0) * n * 0.8); }
+    if (arr(ea.new_year_cake_bag_years).length) add('New Year cakes', 'cakes', arr(ea.new_year_cake_bag_years).reduce((t, y) => t + (P['NEW_YEAR_CAKE_' + y] ?? 0), 0));
+    if (ea.booster_tiers && Object.keys(ea.booster_tiers).length) for (const [b, tier] of Object.entries(ea.booster_tiers)) { const ids = [b.toUpperCase() + '_BOOSTER']; for (let t = 0; t < tier - 1; t++) ids.push(b.toUpperCase() + '_BOOSTER_' + NW_TIERS[t + 1]); for (let bid of ids) { let p = P[bid] ?? 0; if (!p && bid.endsWith('_BOOSTER')) { bid += '_COMMON'; p = P[bid] ?? 0; } if (p) add('Booster', bid, p * 0.8); } }
+    else for (const b of arr(ea.boosters)) { const bid = String(b).toUpperCase() + '_BOOSTER'; if (P[bid]) add('Booster', bid, P[bid] * 0.8); }
+}
+function nwItem(it, P, nc) {
+    const ea = it?.tag?.ExtraAttributes; if (!ea || !ea.id || !it.tag.display?.Name) return null;
+    if (ea.petInfo) { try { const pd = JSON.parse(ea.petInfo); const r = nwPet(pd, P, nc); if (r) return r; } catch { } }
+    let id = ea.id; const meta = RES.items[id] || {}; const calc = []; let price = 0; const cnt = it.Count || 1;
+    const hasRunes = ea.runes && Object.keys(ea.runes).length > 0, isRune = (id === 'RUNE' || id === 'UNIQUE_RUNE') && hasRunes;
+    // Item id used for the base price: same order as skyhelper-networth getItemId
+    if (ea.skin && !nc && P[id + '_SKINNED_' + ea.skin] > (P[id] ?? 0)) id = id + '_SKINNED_' + ea.skin;
+    else if (id === 'PARTY_HAT_SLOTH' && ea.party_hat_emoji && P[id + '_' + String(ea.party_hat_emoji).toUpperCase()]) id = id + '_' + String(ea.party_hat_emoji).toUpperCase();
+    else if (isRune && !nc) { const [rt, rl] = Object.entries(ea.runes)[0]; id = ('RUNE_' + rt + '_' + rl).toUpperCase(); }
+    else if (id === 'NEW_YEAR_CAKE') id = 'NEW_YEAR_CAKE_' + ea.new_years_cake;
+    else if (['PARTY_HAT_CRAB', 'PARTY_HAT_CRAB_ANIMATED', 'BALLOON_HAT_2024', 'BALLOON_HAT_2025'].includes(id) && ea.party_hat_color) id = id + '_' + String(ea.party_hat_color).toUpperCase();
+    else if (id === 'DCTR_SPACE_HELM' && ea.edition !== undefined) id = 'DCTR_SPACE_HELM_EDITIONED';
+    else if (id === 'CREATIVE_MIND' && !ea.edition) id = 'CREATIVE_MIND_UNEDITIONED';
+    else if (id === 'ANCIENT_ELEVATOR' && ea.edition !== undefined) id = 'ANCIENT_ELEVATOR_EDITIONED';
+    else if (ea.is_shiny && P[id + '_SHINY']) id += '_SHINY';
+    else if (id.startsWith('STARRED_') && !P[id] && P[id.slice(8)]) id = id.slice(8);
+    if ((id === 'RUNE' || id === 'UNIQUE_RUNE') && !isRune) return null;
+    const lore0 = it.tag.display.Lore || [], name0 = it.tag.display.Name.replace(/\u00a7[0-9a-fk-or]/gi, '');
+    const cosmetic = meta.category === 'COSMETIC' || String(lore0.at(-1) || '').includes('COSMETIC') || (id + name0).toUpperCase().includes('DYE') || (id + name0).toUpperCase().includes('SKIN') || meta.category === 'MEMENTO' || ['ANCIENT_ELEVATOR', 'BEDROCK', 'CREATIVE_MIND', 'DCTR_SPACE_HELM', 'DEAD_BUSH_OF_LOVE', 'DUECES_BUILDER_CLAY', 'GAME_BREAKER', 'POTATO_BASKET'].includes(ea.id) || isRune;
+    if (nc && cosmetic) return null;
+    const soul = !!(ea.donated_museum || lore0.includes('\u00a78\u00a7l* \u00a78Co-op Soulbound \u00a78\u00a7l*') || lore0.includes('\u00a78\u00a7l* \u00a78Soulbound \u00a78\u00a7l*')); let soulPart = 0;
+    let base = (P[id] ?? 0) * cnt; const ench = ea.enchantments || {}; const upl = Math.max(parseInt(String(ea.dungeon_item_level ?? 0).replace(/\D/g, '')) || 0, parseInt(String(ea.upgrade_level ?? 0).replace(/\D/g, '')) || 0);
+    const add = (t, i, p) => { if (p) { price += p; calc.push({ t, id: i, p }); } };
+    if (ea.id === 'ENCHANTED_BOOK') { const ks = Object.keys(ench), single = ks.length === 1; let e = 0; for (const [n, v] of Object.entries(ench)) { const pr = P['ENCHANTMENT_' + n.toUpperCase() + '_' + v]; if (!pr) continue; const w = pr * (single ? 1 : NW_AW.enchantments); e += w; calc.push({ t: 'Enchant', id: n + ' ' + v, p: w }); } if (e) base = e; }
+    else {
+        const applied = new Set();
+        for (let [n, v] of Object.entries(ench)) {
+            n = n.toUpperCase(); if (NW_BLOCK[ea.id]?.includes(n)) continue; if (n === 'SCAVENGER' && v === 5) continue; if (NW_STACKING.includes(n)) v = 1;
+            if (n === 'EFFICIENCY' && v >= 6 && !['PROMISING_SPADE', 'PROMISING_AXE'].includes(ea.id)) { const el = v - (ea.id === 'STONK_PICKAXE' ? 6 : 5); if (el > 0) add('Silex', 'SIL_EX x' + el, (P.SIL_EX ?? 0) * el * NW_AW.silex); }
+            for (const u of NW_UP[n] || []) if (v >= u.t && (!u.once || !applied.has(u.i))) { add('Enchant upgrade', u.i, (P[u.i] ?? 0) * NW_AW.enchantmentUpgrades); if (u.once) applied.add(u.i); }
+            add('Enchant', n + ' ' + v, (P['ENCHANTMENT_' + n + '_' + v] ?? 0) * (NW_ENW[n] || NW_AW.enchantments));
+        }
+    }
+    if (ea.hot_potato_count > 0) { const c = Number(ea.hot_potato_count), h = Math.min(c, 10); add('Hot potato book', 'x' + h, (P.HOT_POTATO_BOOK ?? 0) * h * NW_AW.hotPotatoBook); if (c > 10) add('Fuming potato book', 'x' + (c - 10), (P.FUMING_POTATO_BOOK ?? 0) * (c - 10) * NW_AW.fumingPotatoBook); }
+    { const lore = it.tag.display.Lore || [], last = lore.length ? lore[lore.length - 1] : ''; const hasE = Object.keys(ench).length > 0, allow = NW_RECOMB_CATS.includes(meta.category) || NW_RECOMB_IDS.includes(ea.id), acc = /ACCESSORY|HATCESSORY/.test(last);
+        if (ea.rarity_upgrades > 0 && !ea.item_tier && (hasE || allow || acc)) add('Recombobulator', 'RECOMBOBULATOR_3000', (P.RECOMBOBULATOR_3000 ?? 0) * (ea.id === 'BONE_BOOMERANG' ? NW_AW.recombobulator * 0.5 : NW_AW.recombobulator)); }
+    const gs = meta.gemstone_slots;
+    if (ea.gems && Object.keys(ea.gems).length && gs?.length) { const g = JSON.parse(JSON.stringify(ea.gems)); const gems = [], unl = [];
+        gs.forEach((slot) => { if (slot.costs && g.unlocked_slots) { const k = g.unlocked_slots.findIndex((t) => t.startsWith(slot.slot_type)); if (k > -1) { unl.push(slot.slot_type); g.unlocked_slots.splice(k, 1); } } if (!slot.costs) unl.push(slot.slot_type); const key = Object.keys(g).find((k) => k.startsWith(slot.slot_type) && !k.endsWith('_gem') && k !== 'unlocked_slots'); if (key) { const type = NW_SLOTS.includes(slot.slot_type) ? g[key + '_gem'] : slot.slot_type; gems.push({ type, tier: g[key] instanceof Object ? g[key].quality : g[key] }); delete g[key]; if (slot.costs && !g.unlocked_slots) unl.push(slot.slot_type); } });
+        const isDivan = /^DIVAN_(HELMET|CHESTPLATE|LEGGINGS|BOOTS|PENDANT)$/.test(ea.id), isKuudra = /^((HOT|FIERY|BURNING|INFERNAL)_)?(AURORA|CRIMSON|TERROR|HOLLOW|FERVOR)_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)$/.test(ea.id);
+        if (isDivan || isKuudra) { const left = JSON.parse(JSON.stringify(gs)); for (const us of unl) { const k = left.findIndex((x) => x.slot_type === us); if (k < 0) continue; let t = 0; for (const c of left[k].costs || []) { if (c.type === 'COINS') t += c.coins; else if (c.type === 'ITEM') t += (P[String(c.item_id).toUpperCase()] ?? 0) * c.amount; } add('Gem slot', us, t * (isDivan ? 0.9 : 0.6)); left.splice(k, 1); } }
+        for (const x of gems) add('Gemstone', x.tier + ' ' + x.type, (P[(x.tier + '_' + x.type + '_GEM').toUpperCase()] ?? 0) * NW_AW.gemstone); }
+    if (ea.modifier && meta.category !== 'ACCESSORY' && NW_REF?.[ea.modifier]) add('Reforge', NW_REF[ea.modifier], (P[NW_REF[ea.modifier]] ?? 0) * NW_AW.reforge);
+    if (meta.upgrade_costs?.length > 5 || (meta.upgrade_costs?.length && upl > 0)) { /* essence stars below */ }
+    if (meta.upgrade_costs?.length > 0 && upl > 0) { const t0 = calc.length; const tot = nwStar(P, meta.upgrade_costs.slice(0, upl), calc); price += tot; }
+    if (meta.upgrade_costs && upl > 5 && meta.upgrade_costs.length <= 5) for (let k = 0; k < Math.min(upl - 5, 5); k++) add('Master star', NW_MS[k], (P[NW_MS[k]] ?? 0) * NW_AW.masterStar);
+    nwExtra(ea, P, add, id, nc);
+    if (ea.skin && !ea.id.includes(ea.skin) && soul && !nc && P[ea.skin]) add('Soulbound skin', ea.skin, P[ea.skin] * 0.8);
+    for (const t of ['line', 'hook', 'sinker']) if (ea[t]?.part && ea[t].donated_museum) soulPart += (P[String(ea[t].part).toUpperCase()] ?? 0);
+    return { name: name0, id: ea.id, price: base + price, base, count: cnt, calc, priced: !!P[id], soulbound: soul, sp: soulPart, cosmetic, it };
+}
+const NW_PLEVELS = [
+    100, 110, 120, 130, 145, 160, 175, 190, 210, 230, 250, 275, 300, 330, 360, 400, 440, 490, 540, 600, 660, 730, 800, 880, 960, 1050, 1150, 1260, 1380, 1510, 1650, 1800,
+    1960, 2130, 2310, 2500, 2700, 2920, 3160, 3420, 3700, 4000, 4350, 4750, 5200, 5700, 6300, 7000, 7800, 8700, 9700, 10800, 12000, 13300, 14700, 16200, 17800, 19500,
+    21300, 23200, 25200, 27400, 29800, 32400, 35200, 38200, 41400, 44800, 48400, 52200, 56200, 60400, 64800, 69400, 74200, 79200, 84700, 90700, 97200, 104200, 111700,
+    119700, 128200, 137200, 146700, 156700, 167700, 179700, 192700, 206700, 221700, 237700, 254700, 272700, 291700, 311700, 333700, 357700, 383700, 411700, 441700,
+    476700, 516700, 561700, 611700, 666700, 726700, 791700, 861700, 936700, 1016700, 1101700, 1191700, 1286700, 1386700, 1496700, 1616700, 1746700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+    1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700, 1886700,
+];
+const NW_ROFF = { COMMON: 0, UNCOMMON: 6, RARE: 11, EPIC: 16, LEGENDARY: 20, MYTHIC: 20, SPECIAL: 16, VERY_SPECIAL: 20 };
+const NW_XP100 = Object.fromEntries(Object.entries(NW_ROFF).map(([r, o]) => [r, NW_PLEVELS.slice(o, o + 99).reduce((a, b) => a + b, 0)]));
+// Pet pricing from skyhelper-networth/calculators/PetNetworthCalculator.js + helpers/PetNetworthHelper.js + handlers/Pet*.js
+function nwPet(pd, P, nc) {
+    if (!pd || pd.type === undefined || pd.tier === undefined || pd.exp === undefined) return null;
+    const tier = NW_TIERS.indexOf(pd.tier), boosted = pd.heldItem === 'PET_ITEM_TIER_BOOST' && pd.type !== 'PHOENIX' ? tier + 1 : tier, bname = NW_TIERS[boosted];
+    const maxL = { GOLDEN_DRAGON: 200, JADE_DRAGON: 200, ROSE_DRAGON: 200 }[pd.type] || 100, off = NW_ROFF[pd.type === 'BINGO' ? 'COMMON' : bname], pl = NW_PLEVELS.slice(off, off + maxL - 1);
+    let level = 1, tot = 0; for (let i = 0; i < maxL; i++) { tot += pl[i]; if (tot > pd.exp) break; level++; } level = Math.min(level, maxL);
+    const xpMax = pl.reduce((a, b) => a + b, 0), xpMax100 = NW_XP100[bname];
+    const baseId = pd.tier + '_' + pd.type, skinU = pd.skin && !nc, pid = baseId + (skinU ? '_SKINNED_' + pd.skin : '');
+    const bp = { L1: P['LVL_1_' + baseId] ?? 0, L100: P['LVL_100_' + baseId] ?? 0, L200: P['LVL_200_' + baseId] ?? 0 };
+    const pp = skinU ? { L1: Math.max(P['LVL_1_' + pid] ?? 0, bp.L1), L100: Math.max(P['LVL_100_' + pid] ?? 0, bp.L100), L200: Math.max(P['LVL_200_' + pid] ?? 0, bp.L200) } : bp;
+    let base = level <= 100 ? pp.L100 : (pp.L200 || pp.L100);
+    if (level < 100 && xpMax) { const f = (pp.L100 - pp.L1) / xpMax100; if (f) base = f * pd.exp + pp.L1; }
+    if (level > 100 && level < 200) { const f = (pp.L200 - pp.L100) / 100; if (f) base = f * Number(String(level).slice(1)) + pp.L100; }
+    const calc = []; let price = 0; const add = (t, i, p) => { if (p) { price += p; calc.push({ t, id: i, p }); } };
+    if (pd.heldItem) add('Pet item', pd.heldItem, (P[pd.heldItem] ?? 0) * 1);
+    const sb = ['GRANDMA_WOLF', 'KUUDRA', 'BINGO'].includes(pd.type);
+    if (pd.skin && sb && P['PET_SKIN_' + pd.skin]) add('Soulbound pet skin', pd.skin, P['PET_SKIN_' + pd.skin] * 0.8);
+    if (pd.type === 'PRECURSOR_DRONE') for (const [k, v] of Object.entries(pd.extra || {})) if (k.endsWith('_mod') && v) { const iid = k.slice(0, -4).toUpperCase(); if (P[iid]) add('Drone mod', iid, P[iid]); }
+    if (pd.candyUsed > 0 && !['ENDER_DRAGON', 'GOLDEN_DRAGON', 'SCATHA', 'JADE_DRAGON', 'ROSE_DRAGON'].includes(pd.type) && (pd.exp - pd.candyUsed * 1000000) < xpMax) add('Pet candy', 'x' + pd.candyUsed, -Math.min(base * (1 - 0.65), level === 100 ? 5000000 : 2500000));
+    const nm = (x) => x.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    const name = '[Lvl ' + level + '] ' + nm(bname + ' ' + ({ TYRANNOSAURUS: 'T-Rex', FRACTURED_MONTEZUMA_SOUL: 'Montezuma' }[pd.type] || pd.type)) + (pd.skin ? ' \u2726' : '');
+    return { name, id: pd.type, price: base + price, base, count: 1, calc, priced: base > 0, soulbound: sb, cosmetic: !!pd.skin, sp: 0, pet: pd, it: { Count: 1, tag: { display: { Name: '\u00a76' + name, Lore: [] }, ExtraAttributes: { id: 'PET', petInfo: JSON.stringify(pd) } } } };
+}
+function nwCompute(s) {
+    // One pass computes the normal price, the non-cosmetic price (skyhelper-networth getNonCosmeticNetworth) and the unsoulbound part per item
+    const P = NWP, me = s.me, inv = me.inventory || {}; const cats = {}; const unpriced = [];
+    const fin = (c, r, rn) => { r.ncPrice = rn ? rn.price : 0; r.cosPart = r.price - r.ncPrice; r.unsoul = r.soulbound ? 0 : r.price - (r.sp || 0); c.total += r.price; c.nc += r.ncPrice; c.unsoul += r.unsoul; c.items.push(r); };
+    const add = (cat, items) => { const c = cats[cat] || (cats[cat] = { total: 0, nc: 0, unsoul: 0, items: [], n: 0 }); for (const it of items) { if (!it) continue; const r = nwItem(it, P, false); if (!r) continue; c.n++; if (!r.priced && !r.price) { unpriced.push(r.name); continue; } fin(c, r, nwItem(it, P, true)); } };
+    add('Armor', s.armor); add('Equipment', [...s.equip, ...Object.values(s.eqs || {}).flat()]); add('Wardrobe', Object.values(s.ward || {}).flat()); add('Inventory', s.main); add('Ender chest', s.ender);
+    add('Backpacks', [...s.bps.flatMap((b) => b.items), ...s.bps.map((b) => b.icon)]); add('Museum', s.museum || []); add('Sacks bag', s.sbag); add('Fishing bag', s.fbag); add('Accessory bag', s.talis); add('Personal vault', s.vault); add('Potion bag', s.potion); add('Quiver', s.quiver);
+    add('Farming toolkit', s.fkit || []); add('Hunting toolkit', s.hkit || []);
+    { const c = cats.Pets = { total: 0, nc: 0, unsoul: 0, items: [], n: 0 }; for (const pd of (me.pets_data?.pets || [])) { const r = nwPet(pd, P); if (!r) continue; c.n++; fin(c, r, nwPet(pd, P, true)); } }
+    const basic = (cat, rows, nm) => { const c = cats[cat] = { total: 0, nc: 0, unsoul: 0, items: [], n: 0 }; for (const [id, amt] of rows) { if (!amt || !P[id]) continue; c.n++; const v = P[id] * amt; c.total += v; c.nc += v; c.unsoul += v; c.items.push({ name: nm(id), id, price: v, ncPrice: v, cosPart: 0, unsoul: v, count: amt, calc: [], priced: true, basic: true }); } };
+    basic('Sacks', Object.entries(inv.sacks_counts || me.sacks_counts || {}), (id) => prettyKey(id.toLowerCase()));
+    basic('Essence', Object.entries(me.currencies?.essence || {}).map(([k, v]) => ['ESSENCE_' + k.toUpperCase(), v.current]), (id) => prettyKey(id.slice(8).toLowerCase()) + ' Essence');
+    const purse = me.currencies?.coin_purse || 0, bank = s.p.banking?.balance || 0, pbank = me.profile?.bank_account || 0, coins0 = purse + bank + pbank;
+    for (const c of Object.values(cats)) c.items.sort((a, b) => b.price - a.price);
+    const sum = (k) => Object.values(cats).reduce((t, c) => t + c[k], 0);
+    const items = sum('total');
+    return { cats, purse, bank, pbank, total: items + coins0, items, nc: sum('nc') + coins0, unsoul: sum('unsoul') + coins0, unpriced };
+}
+function nwTip(r) { const l = ['\u00a76' + r.name + (r.count > 1 ? ' \u00a77x' + r.count : ''), '', '\u00a77Base: \u00a76' + num(Math.round(r.base)) + (r.priced ? '' : ' \u00a7c(no price in list)')]; for (const c of r.calc.slice().sort((a, b) => b.p - a.p).slice(0, 14)) l.push('\u00a77' + c.t + ' ' + String(c.id) + ': \u00a76' + num(Math.round(c.p))); if (r.calc.length > 14) l.push('\u00a78+' + (r.calc.length - 14) + ' more'); l.push('', '\u00a77Total: \u00a76' + num(Math.round(r.price)) + ' coins'); return l; }
+function tabNw(s) {
+    nwLoad(); let h = '<section><h3>Networth</h3>';
+    if (NWP_ERR) return h + '<p class="empty">Could not load the price list: ' + esc(NWP_ERR) + '</p></section>';
+    if (!NWP) return h + '<p class="hint">Loading the price list (about 770 KB)...</p></section>';
+    if (!s.nw) s.nw = nwCompute(s); const n = s.nw;
+    const V = s.nwView || 'all', VIEWS = [['all', 'All'], ['nc', 'Non-cosmetic'], ['cos', 'Cosmetic only'], ['unsoul', 'Unsoulbound'], ['soul', 'Soulbound only']];
+    const val = { all: (c) => c.total, nc: (c) => c.nc, cos: (c) => c.total - c.nc, unsoul: (c) => c.unsoul, soul: (c) => c.total - c.unsoul }[V];
+    const ipr = { all: (r) => r.price, nc: (r) => r.ncPrice, cos: (r) => r.cosPart, unsoul: (r) => r.unsoul, soul: (r) => r.price - r.unsoul }[V];
+    const cs = Object.entries(n.cats).map(([k, c]) => [k, { ...c, view: val(c), vitems: c.items.filter((x) => ipr(x) > 0.5) }]).sort((a, b) => b[1].view - a[1].view);
+    const vTot = cs.reduce((t, [, c]) => t + c.view, 0);
+    h += '<div class="rows">' + mrow('Total networth (approximate)', '<span style="color:#fa0;font-size:20px">' + coins(n.total) + '</span>', num(Math.round(n.total)) + ' coins') + mrow('Non-cosmetic networth', coins(n.nc), 'no skins, dyes, runes, cosmetic items') + mrow('Cosmetic networth', coins(n.total - n.nc), 'total minus non-cosmetic (same definition as SkyHelper)') + mrow('Unsoulbound networth', coins(n.unsoul), 'excludes soulbound and museum-donated items') + mrow('Soulbound networth', coins(n.total - n.unsoul), 'items you cannot trade') + mrow('Items', coins(n.items), '') + mrow('Purse', coins(n.purse), '') + mrow('Bank (co-op)', coins(n.bank), '') + mrow('Personal bank', coins(n.pbank), '') + '</div>';
+    h += '<div class="bzbar" style="margin:6px 0">' + VIEWS.map(([k, t]) => '<button class="tab' + (V === k ? ' on' : '') + '" data-nwview="' + k + '">' + t + '</button>').join('') + '</div>';
+    if (V !== 'all') h += '<p class="hint" style="margin:0 0 4px">' + ({ nc: 'Non-cosmetic: skins, dyes, runes, memento and cosmetic-category items are removed and skinned items are priced as the plain item (SkyHelper getNonCosmeticNetworth).', cos: 'Cosmetic only: what is lost when cosmetics are removed. Whole cosmetic items, plus skin, dye and rune value sitting on other items. Coins are not counted here.', unsoul: 'Unsoulbound: everything you could trade. Soulbound items (including everything donated to the museum) and soulbound rod parts are removed. Coins are counted in the headline row only.', soul: 'Soulbound only: items that cannot be traded, including museum donations.' })[V] + ' Shown below: ' + coins(vTot) + ' in items.</p>';
+    h += '<p class="hint">Method: same as SkyHelper and SkyCrypt (github.com/Altpapier/skyhelper-networth): item base price plus each modifier at a fraction of its market price. Prices: SkyHelper price list (github.com/SkyHelperBot/Prices), third party, loaded ' + esc(NWP_AT.toLocaleTimeString()) + '. Compared item by item against the real skyhelper-networth package (v2.12.1) on two profiles. Handlers still not ported (they did not apply to the profiles checked, so they could make other profiles read lower than SkyHelper): ' + esc(NW_NOT_PORTED) + '. Not compared against the SkyCrypt website. Co-op bank is counted at the full balance if the API shows it.</p>';
+    h += '<table class="floors lt"><thead><tr><th>Category</th><th>Value</th><th>Share</th><th>Items priced</th></tr></thead><tbody>' + cs.filter(([, c]) => V === 'all' || c.view > 0.5).map(([k, c]) => '<tr><td style="text-align:left">' + esc(k) + '</td><td>' + coins(c.view) + '</td><td>' + (vTot ? (c.view / vTot * 100).toFixed(1) : 0) + '%</td><td>' + (V === 'all' ? c.items.length : c.vitems.length) + ' / ' + c.n + '</td></tr>').join('') + '</tbody></table>';
+    h += '<div class="subgrp">Most valuable items (hover for the price breakdown)</div><div class="grid wide">';
+    const top = cs.flatMap(([k, c]) => c.vitems.filter((x) => !x.basic).map((x) => ({ ...x, cat: k }))).sort((a, b) => ipr(b) - ipr(a)).slice(0, 60);
+    h += top.map((r) => { const it = { ...r.it, tag: { ...r.it.tag } }; it.__foot = () => { const l = nwTip(r).slice(2); if (V !== 'all') l.push('\u00a77In this view: \u00a76' + num(Math.round(ipr(r))) + ' coins'); return l; }; return slotHtml(it); }).join('') + '</div>';
+    h += '<div class="subgrp">Biggest sacks and essence</div><div class="rows">' + [...(n.cats.Sacks?.items || []).slice(0, 8), ...(n.cats.Essence?.items || [])].map((r) => mrow(esc(r.name), coins(r.price), num(r.count) + ' x ' + coins(r.price / r.count))).join('') + '</div>';
+    if (n.unpriced.length) h += '<p class="hint">' + n.unpriced.length + ' items have no price in the list and count as 0 (e.g. ' + esc([...new Set(n.unpriced)].slice(0, 8).join(', ')) + ').</p>';
+    return h + '</section>';
+}
+function ovCrimson(me) {
+    let h = '';
+    const ni = me.nether_island_player_data || {};
+    const kt = ni.kuudra_completed_tiers || {};
+    const KT = [['none', 'Basic'], ['hot', 'Hot'], ['burning', 'Burning'], ['fiery', 'Fiery'], ['infernal', 'Infernal']];
+    h += '<section><h3>Crimson Isle: Kuudra and reputation</h3><div class="rows">' + KT.map(([k, n]) => mrow('Kuudra ' + n, num(kt[k] || 0) + ' completions', 'highest wave ' + (kt['highest_wave_' + k] ?? '-'))).join('') +
+        mrow('Faction', esc(prettyKey(ni.selected_faction || 'none')), '') + mrow('Mage reputation', num(ni.mages_reputation || 0), 'highest ' + num(ni.mages_reputation_highest || 0)) + mrow('Barbarian reputation', num(ni.barbarians_reputation || 0), ni.barbarians_reputation === undefined ? 'no data (not his faction, or field name unverified)' : 'highest ' + num(ni.barbarians_reputation_highest || 0)) + '</div>';
+    h += '<p class="hint">Kuudra completions and faction rep come from nether_island_player_data. Barbarian reputation field name is unverified (no barbarian profile to check).</p></section>';
+    return h;
+}
+function ovMiningForaging(me) {
+    let h = '';
+    const mc = me.mining_core || {}, st = me.skill_tree || {};
+    const mt = (st.nodes?.mining) || {}, ft = (st.nodes?.foraging) || {};
+    const nodeRows = (o) => Object.entries(o).filter(([k]) => !k.startsWith('toggle_')).map(([k, v]) => mrow(esc(prettyKey(k)), String(v), o['toggle_' + k] === false ? '<span style="color:#f55">toggled off</span>' : '')).join('') || '<p class="empty">No nodes unlocked.</p>';
+    h += '<section><h3>Mining</h3><div class="rows">' + mrow('Mining skill tree XP', num(st.experience?.mining || 0), '') + mrow('Tokens spent (mountain)', String(st.tokens_spent?.mountain ?? 0), '') + mrow('Selected ability', esc(prettyKey(st.selected_ability?.mining || 'none')), '') +
+        mrow('Mithril powder', num(mc.powder_mithril || 0), 'total earned ' + num(mc.powder_mithril_total || 0) + ', spent ' + num(mc.powder_spent_mithril || 0)) + mrow('Gemstone powder', num(mc.powder_gemstone || 0), 'total earned ' + num(mc.powder_gemstone_total || 0) + ', spent ' + num(mc.powder_spent_gemstone || 0)) + mrow('Glacite powder', num(mc.powder_glacite || 0), 'spent ' + num(mc.powder_spent_glacite || 0)) +
+        mrow('Last Greater Mines visit', when(mc.greater_mines_last_access), '') + '</div>' +
+        '<div class="subgrp">Heart of the Mountain</div>' + treeGui('hotm', mt) +
+        '<p class="hint">Tree grid: your levels come from skill_tree.nodes.mining. Layout, max levels, costs and effects come from the NEU-REPO tree file (all 35 perks that SkyCrypt also lists have matching max levels). Dim = level 0, green = unlocked, gold = maxed. Node prerequisites are not in the source, and Peak of the Mountain tier is not in the API (assumed 0, so a few ability numbers may be low). Mining commissions: the API does not expose today\'s commissions or a completed count, only claimed milestone rewards, so no commission tracker is possible. Milestones claimed: ' + (Object.keys(me.player_data?.unlocked_coll_tiers ? {} : {}).length ? '' : (JSON.stringify(me).match(/commission_milestone_reward_[a-z_0-9]+/g) || []).filter((v, i, a) => a.indexOf(v) === i).map((k) => prettyKey(k.replace('commission_milestone_reward_', ''))).slice(0, 8).join(', ') || 'none found') + '.</p></section>';
+    const fw = me.foraging_core?.whispers || {};
+    h += '<section><h3>Foraging</h3><div class="rows">' + mrow('Foraging tree XP', num(st.experience?.foraging || 0), '') + mrow('Tokens spent (forest)', String(st.tokens_spent?.forest ?? 0), '') + mrow('Whispers (forest)', num(fw.forest?.total || 0), '') + mrow('Whispers (desert)', num(fw.desert?.total || 0), '') + mrow('Daily gifts', String(me.foraging_core?.daily_gifts ?? 0), '') + '</div>' +
+        '<div class="subgrp">Heart of the Forest</div>' + treeGui('hotf', ft) + '<p class="hint">Your levels come from skill_tree.nodes.foraging. Layout, max levels and effects come from the NEU-REPO Heart of the Forest file only; I found no second source to cross-check it, so treat it as single-sourced. Foraging costs are mostly blank in that source.</p></section>';
+    return h;
+}
+function tabMoney(s) {
+    return methodsHtml(s);
+}
+
+// ---- Money methods. Rates: SkyCofl community task tracker (sky.coflnet.com/api/tasks), third party. They are averages across players, not tuned to his gear.
+let TASKS = null, TASKS_ERR = null;
+function tasksLoad() { if (TASKS || TASKS_ERR || tasksLoad.p) return; tasksLoad.p = fetch(COFL + '/tasks').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { TASKS = d; }).catch((e) => { TASKS_ERR = String(e); }).then(() => { if (STATE?.tab === 'money') render(); }); }
+// Hourly snapshots of the SkyCofl data (written by a scheduled GitHub Actions job to the repo's data branch): history, trend, game-update signal.
+let SNAP = null, SNAP_ERR = null;
+function snapLoad() { if (SNAP || SNAP_ERR || snapLoad.p) return; snapLoad.p = fetch('https://raw.githubusercontent.com/AverageCabbage/skyblock-tracker/data/summary.json').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { SNAP = d; }).catch((e) => { SNAP_ERR = String(e); }).then(() => { if (STATE?.tab === 'money') render(); }); }
+const ago = (ms) => { const h = (Date.now() - ms) / 36e5; return h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' days'; };
+function bestObs(t) { const z = (t.bestZones || []).filter((x) => x.coinsPerHour > 0); if (!z.length) return null; const solid = z.filter((x) => x.players >= 5); const pool = solid.length ? solid : z; const b = pool.reduce((m, x) => x.coinsPerHour > m.coinsPerHour ? x : m); return { ...b, thin: !solid.length }; }
+function myStats(s) {
+    const me = s.me, exp = me.player_data?.experience || {}; const skill = {};
+    for (const k of SKILL_NAMES) { const def = RES.skills[k.toUpperCase()]; skill[k] = def ? levelFrom(exp['SKILL_' + k.toUpperCase()] || 0, def.levels.map((l) => l.totalExpRequired), def.maxLevel).lvl : 0; }
+    const ct = me.dungeons?.dungeon_types?.catacombs || {}, mc = me.dungeons?.dungeon_types?.master_catacombs || {}; const ni = me.nether_island_player_data || {}, sl = me.slayer?.slayer_bosses || {};
+    return { skill, cata: cataLevel(ct.experience || 0).lvl, ct, mc, kt: ni.kuudra_completed_tiers || {}, rep: Math.max(ni.mages_reputation || 0, ni.barbarians_reputation || 0), sbl: Math.floor((me.leveling?.experience || 0) / 100), sl };
+}
+const KT_KEYS = ['none', 'hot', 'burning', 'fiery', 'infernal'];
+function reqCheck(r, st) { // returns true / false / null (cannot be checked from the API)
+    switch (r.kind) {
+        case 'skill_level': return st.skill[r.key] === undefined ? null : st.skill[r.key] >= r.target;
+        case 'catacombs_level': return st.cata >= r.target;
+        case 'skyblock_level': return st.sbl >= r.target;
+        case 'slayer_level': { const x = st.sl[r.key]; return x ? slayerLevel(r.key, x.xp || 0) >= r.target : false; }
+        case 'slayer_tier': { const x = st.sl[r.key]; if (!x) return false; for (let t = r.target - 1; t < 5; t++) if ((x['boss_kills_tier_' + t] || 0) > 0) return true; return false; }
+        case 'dungeon_floor': { const o = r.key === 'master' ? st.mc : st.ct; return (o.tier_completions?.[String(r.target)] || 0) > 0; }
+        case 'kuudra_tier': return (st.kt[KT_KEYS[r.target - 1]] || 0) > 0;
+        case 'kuudra_reputation': return st.rep >= r.target;
+        default: return null; // hotm_tier and hotf_tier: not readable from the API as a single number
+    }
+}
+function liveDropValue(s, t) { let tot = 0, n = 0, cov = 0; for (const d of t.drops || []) { n++; const bz = s.bazaar.products[d.itemTag]?.sell_summary?.[0]?.pricePerUnit; const px = bz ?? LB?.[d.itemTag] ?? null; if (px != null) { cov++; tot += d.ratePerHour * px; } else tot += d.ratePerHour * d.priceEach; } return { tot, cov, n }; }
+function methodConf(t) { if (t.source === 'formula') return ['low', 'formula estimate, not measured by players']; const h = t.communityTrackedHours || 0, c = t.contributors || 0; if (h >= 10 && c >= 10) return ['high', c + ' contributors, ' + h.toFixed(0) + ' tracked hours']; if (h >= 2 && c >= 3) return ['medium', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; return ['low', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; }
+const METHOD_EXTRAS = { 'lunar-moth-trapping': { note: 'Flagged earlier as likely a trap: the rate depends on a thin, easily moved market. Repriced figure differs a lot from the community figure. Verify before relying on it.' }, 'experimentation-table': { note: 'Limited by charges: one free charge per 24h, up to three stored, so the hourly rate only applies to the time spent, not nonstop.' } }; // // extensible: slug -> { note, adjust(stats) } for hand-added methods or per-method notes later
+
+// ---- Profile readiness model. HEURISTIC (my own, not from SkyCofl or Hypixel): the community rate is an average over mostly strong players, so a method is
+// only "ready" if the profile's gear and relevant skill are at least at the tier that rate implies. Thresholds below are judgement calls, flagged as unverified.
+const FIT_GEAR = [1e6, 5e6, 2e7, 6e7, 1.5e8];            // gear value (armor + equipment + best matching tool) needed to reach tier 1..5
+const FIT_RATE = [1e6, 3e6, 8e6, 2e7, 4e7];               // community coins per hour at which a method needs tier 1..5
+const FIT_SKILL = [15, 25, 35, 45, 55];                   // skill level to reach tier 1..5
+const FIT_CATA = [10, 20, 28, 35, 42];
+const tierOf = (v, th) => th.filter((x) => v >= x).length;
+const FIT_CAT = { 'Mob Farming': ['weapon', 'combat'], Combat: ['weapon', 'combat'], Slayer: ['weapon', 'combat'], Dungeon: ['weapon', 'cata'], Kuudra: ['weapon', 'combat'], Hunting: ['weapon', 'hunting'], Mining: ['mining', 'mining'], Fishing: ['rod', 'fishing'], Farming: ['hoe', 'farming'], Garden: ['hoe', 'farming'], Foraging: ['axe', 'foraging'] };
+const FIT_TOOLCAT = { weapon: ['SWORD', 'LONGSWORD', 'BOW', 'WAND', 'GAUNTLET', 'FISHING_WEAPON'], mining: ['PICKAXE', 'DRILL', 'GAUNTLET'], rod: ['FISHING_ROD'], hoe: ['HOE'], axe: ['AXE'] };
+function fitProfile(s) {
+    if (s._fit) return s._fit;
+    nwLoad(); if (!NWP) return null;
+    if (!s.nw) s.nw = nwCompute(s);
+    const c = s.nw.cats, base = (c.Armor?.total || 0) + (c.Equipment?.total || 0);
+    const pool = [...(c.Inventory?.items || []), ...(c['Ender chest']?.items || []), ...(c.Backpacks?.items || []), ...(c.Wardrobe?.items || [])];
+    const best = {};
+    for (const k of Object.keys(FIT_TOOLCAT)) { const cat = FIT_TOOLCAT[k]; best[k] = Math.max(0, ...pool.filter((r) => cat.includes((RES.items[r.id] || {}).category)).map((r) => r.price)); }
+    s._fit = { base, best, st: myStats(s) };
+    return s._fit;
+}
+function fitFor(s, t, rq, miss, unk) { // returns { verdict: ready|close|not|unknown, conf, why[] }
+    const F = fitProfile(s), why = [];
+    const rateT = tierOf(t.coinsPerHour || 0, FIT_RATE);
+    if (miss.length) return { verdict: 'not', conf: 'high', why: ['Missing requirement: ' + miss.map((m) => m.r.label).join(', ')], tier: rateT, mine: 0 };
+    const spec = FIT_CAT[t.category];
+    if (!F) return { verdict: 'unknown', conf: 'low', why: ['Price list still loading, gear value not known yet'], tier: rateT, mine: null };
+    let mine, lim = [];
+    if (!spec) { mine = tierOf(F.st.sbl, [25, 60, 100, 150, 200]); lim.push('SkyBlock level ' + F.st.sbl); }
+    else {
+        const [tool, sk] = spec; const gv = F.base + (F.best[tool] || 0), gT = tierOf(gv, FIT_GEAR);
+        const lv = sk === 'cata' ? F.st.cata : (F.st.skill[sk] ?? 0), sT = tierOf(lv, sk === 'cata' ? FIT_CATA : FIT_SKILL);
+        mine = Math.min(gT, sT); lim.push('gear value ' + coins(gv) + ' (tier ' + gT + ')', (sk === 'cata' ? 'Catacombs ' : prettyKey(sk) + ' ') + lv + ' (tier ' + sT + ')');
+        if (!(F.best[tool] > 0)) why.push('No ' + (tool === 'weapon' ? 'weapon' : tool) + ' of the right type found in inventory, ender chest, backpacks or wardrobe');
+    }
+    why.unshift('Method needs tier ' + rateT + ' of 5 (about ' + coins(t.coinsPerHour) + '/h); you are tier ' + mine + ' (' + lim.join(', ') + ')');
+    const d = mine - rateT; let verdict = d >= 0 ? 'ready' : d === -1 ? 'close' : 'not';
+    let conf = Math.abs(d) >= 2 || (d >= 0 && mine >= 4) ? 'high' : 'medium';
+    if (unk.length) { conf = 'low'; why.push('Not checkable from the API: ' + unk.map((m) => m.r.label).join(', ')); }
+    return { verdict, conf, why, tier: rateT, mine };
+}
+function snapBanner() {
+    if (SNAP_ERR) return '<p class="hint" style="color:#fa0">History snapshots unavailable (' + esc(SNAP_ERR) + '), so there is no trend or staleness check. The rates below are the live SkyCofl figures only.</p>';
+    if (!SNAP) return '<p class="hint">Loading snapshot history...</p>';
+    const age = Date.now() - SNAP.updated, stale = age > 3 * 36e5; let t = '<p class="hint" style="color:' + (stale || SNAP.lastError ? '#fa0' : '#8c8') + '">Snapshot history: last snapshot ' + ago(SNAP.updated) + ' ago, ' + SNAP.snapshots + ' snapshot' + (SNAP.snapshots === 1 ? '' : 's') + ' covering ' + SNAP.spanHours + ' h.' + (stale ? ' <b>Stale: the hourly snapshot job has not run for over 3 hours, so trend and median are out of date.</b>' : '') + (SNAP.lastError ? ' Last run error: ' + esc(SNAP.lastError) + '.' : '');
+    if (SNAP.items?.lu) t += ' Hypixel item data last changed ' + ago(SNAP.items.lu) + ' ago' + (SNAP.itemsChangedAt && Date.now() - SNAP.itemsChangedAt < 7 * 864e5 ? '; <b>a change was seen in the last 7 days, so community rates may lag a game update</b>' : '') + ' (signal: the Hypixel items resource timestamp, which does not cover every kind of game change).';
+    return t + '</p>';
+}
+function methodsHtml(s) {
+    tasksLoad(); snapLoad(); s.mm = s.mm || { cat: '', mine: false, kuudra: true };
+    let h = '<section><h3>Money methods</h3>';
+    if (TASKS_ERR) return h + '<p class="empty">Could not load the SkyCofl task list: ' + esc(TASKS_ERR) + '</p></section>';
+    if (!TASKS) return h + '<p class="hint">Loading the SkyCofl task list (about 1 MB)...</p></section>';
+    const st = myStats(s), mm = s.mm;
+    const rows = TASKS.filter((t) => t.type !== 'passive').map((t) => { const rq = (t.requirements || []).map((r) => ({ r, ok: reqCheck(r, st) })); const hard = rq.filter((x) => x.r.hard); const miss = hard.filter((x) => x.ok === false), unk = hard.filter((x) => x.ok === null); const fit = fitFor(s, t, rq, miss, unk); return { t, rq, miss, unk, fit, can: fit.verdict === 'ready' || (fit.verdict === 'unknown' && !miss.length), live: liveDropValue(s, t) }; });
+    const cats = [...new Set(rows.map((x) => x.t.category))].sort();
+    let vis = rows.filter((x) => (!mm.cat || x.t.category === mm.cat) && (!mm.mine || x.can)).sort((a, b) => b.t.coinsPerHour - a.t.coinsPerHour);
+    h += '<p class="hint">Rates are coins per hour of nonstop play, from the SkyCofl community tracker (sky.coflnet.com, third party, ' + TASKS.length + ' tasks). They are player averages, <b>not tuned to your gear</b> ("Typical"). "Best zone" is SkyCofl\'s own per-zone figure for the busiest-best zone; it is a different measurement that can come out below or far above the overall average (for example Kuudra T5 shows lower than its average), so it is <b>not a max-gear ceiling</b> and I have not verified how SkyCofl computes it. There is no verified source for a max-gear rate: SkyCofl does not publish a per-gear formula and I have no verified source for one, so there is no "your best setup" adjustment yet. Costs of the method (bait, keys, ammo) are not in the data, so treat the rate as before costs unless the description says otherwise. "Repriced" re-values each method\'s listed drops at current Bazaar sell or lowest BIN prices; where an item has no live price it keeps SkyCofl\'s own price. Requirements are checked against your profile; Heart of the Mountain and Heart of the Forest tiers cannot be read from the API, so those show "?".</p>';
+    h += snapBanner();
+    h += '<div class="catbar"><button class="tab' + (!mm.cat ? ' on' : '') + '" data-mm="cat|">All</button>' + cats.map((c) => '<button class="tab' + (mm.cat === c ? ' on' : '') + '" data-mm="cat|' + esc(c) + '">' + esc(c) + '</button>').join('') + ' <button class="tab' + (mm.mine ? ' on' : '') + '" data-mm="mine">Only ones I qualify for</button></div>';
+    h += '<p class="hint">Showing ' + vis.length + ' of ' + rows.length + '.</p>';
+    h += '<table class="floors lt"><thead><tr><th>#</th><th>Method</th><th>Type</th><th>Typical (community)</th><th>Best zone (Cofl)</th><th>Repriced</th><th>Trend</th><th>Your readiness (confidence)</th><th>Data confidence</th></tr></thead><tbody>' + vis.slice(0, 80).map((x, i) => {
+        const t = x.t, [cf, why] = methodConf(t); const tip = '<div style="color:#fa0;font-weight:700">' + esc(t.name) + '</div><div style="color:#ccc;max-width:380px;white-space:normal">' + esc(t.description) + '</div>' +
+            (t.where ? '<div style="color:#aaa">Where: <span style="color:#fff">' + esc(t.where) + '</span> ' + (t.warp ? '(' + esc(t.warp) + ')' : '') + '</div>' : '') +
+            '<div style="color:#aaa;margin-top:4px">Requirements:</div>' + (x.rq.length ? x.rq.map((q) => '<div style="color:' + (q.ok === true ? '#5f5' : q.ok === false ? '#f55' : '#fa0') + '">' + (q.ok === true ? '&#10003; ' : q.ok === false ? '&#10007; ' : '? ') + esc(q.r.label) + (q.r.hard ? '' : ' (soft)') + '</div>').join('') : '<div style="color:#fff">none listed</div>') +
+            '<div style="color:#aaa;margin-top:4px">Top drops per hour:</div>' + (t.drops || []).slice().sort((a, b) => b.contributionPerHour - a.contributionPerHour).slice(0, 6).map((d) => '<div style="color:#fff">' + esc(d.itemName) + ': ' + (d.ratePerHour >= 10 ? Math.round(d.ratePerHour) : d.ratePerHour.toFixed(2)) + '/h x ' + coins(d.priceEach) + ' = ' + coins(d.contributionPerHour) + '</div>').join('') +
+            '<div style="color:' + ({ ready: '#5f5', close: '#fa0', not: '#f55', unknown: '#aaa' })[x.fit.verdict] + ';margin-top:4px">Your readiness: ' + x.fit.verdict + ' (' + x.fit.conf + ' confidence)</div>' + x.fit.why.map((w) => '<div style="color:#ccc">' + esc(w) + '</div>').join('') + '<div style="color:#aaa;margin-top:4px">Data confidence ' + cf + ': ' + esc(why) + '</div>' + (t.availabilityNote ? '<div style="color:#fa0">' + esc(t.availabilityNote) + '</div>' : '') + (METHOD_EXTRAS[t.slug]?.note ? '<div style="color:#ccc">' + esc(METHOD_EXTRAS[t.slug].note) + '</div>' : '');
+        const fv = x.fit, FC = { ready: '#5f5', close: '#fa0', not: '#f55', unknown: '#aaa' }, FL = { ready: 'Ready', close: 'Close', not: 'Not ready', unknown: '?' };
+        const can = '<span style="color:' + FC[fv.verdict] + ';font-weight:700">' + FL[fv.verdict] + '</span> <span style="color:#888">(' + fv.conf + ')</span><div style="color:#888;font-size:11px;white-space:normal;max-width:260px">' + esc(fv.why[0]) + '</div>';
+        const b = bestObs(t), bo = b ? coins(b.coinsPerHour) + '<div style="color:#888;font-size:11px;white-space:normal;max-width:150px">' + esc(b.zone) + ' (' + b.players + ' players' + (b.thin ? ', thin sample' : '') + ')</div>' : '<span style="color:#888">no zone data</span>';
+        const sm = SNAP?.methods?.[t.slug]; const fl = []; if (sm && sm.chg24 != null && Math.abs(sm.chg24) >= 50) fl.push('rate moved ' + (sm.chg24 > 0 ? '+' : '') + sm.chg24 + '% in 24h'); if (sm && sm.n >= 6 && sm.med && Math.abs(t.coinsPerHour / sm.med - 1) >= 0.5) fl.push('now differs from the ' + sm.n + '-snapshot median ' + coins(sm.med) + ' by over 50%'); if (SNAP && !sm) fl.push('new since the last snapshot');
+        const tr = sm ? (sm.chg24 == null ? '<span style="color:#888">24h: n/a</span>' : '<span style="color:' + (sm.chg24 > 0 ? '#5f5' : sm.chg24 < 0 ? '#f55' : '#aaa') + '">' + (sm.chg24 > 0 ? '+' : '') + sm.chg24 + '% 24h</span>') + '<div style="color:#888;font-size:11px;white-space:normal">median ' + coins(sm.med) + ' (' + sm.n + ' snaps)</div>' + (fl.length ? '<div style="color:#fa0;font-size:11px;white-space:normal;max-width:170px">' + esc(fl.join('; ')) + '</div>' : '') : '<span style="color:#888">no history</span>';
+        const diff = x.live.tot && Math.abs(x.live.tot - t.coinsPerHour) / t.coinsPerHour > 0.15;
+        return '<tr data-tip="' + esc(tip) + '"><td>' + (i + 1) + '</td><td style="text-align:left">' + esc(t.name) + (t.available ? '' : ' <span style="color:#f55">(unavailable)</span>') + '</td><td style="text-align:left">' + esc(t.category) + ' &middot; ' + esc(t.type) + '</td><td>' + coins(t.coinsPerHour) + '</td><td>' + bo + '</td><td' + (diff ? ' style="color:#fa0"' : '') + '>' + coins(x.live.tot) + '</td><td style="text-align:left">' + tr + '</td><td style="text-align:left">' + can + '</td><td style="text-align:left;color:' + { high: '#5f5', medium: '#fa0', low: '#f55' }[cf] + '">' + cf + '</td></tr>';
+    }).join('') + '</tbody></table>' + (vis.length > 80 ? '<p class="hint">Top 80 shown. Use the filters.</p>' : '');
+    h += '<p class="hint"><b>Your readiness</b> is a heuristic I built, not a Hypixel or SkyCofl number. Hard requirements must pass. Then your tier (0 to 5) is the lower of your gear value (armor + equipment + your best tool of the matching type, priced with the networth price list) and the relevant skill level (Catacombs for dungeons). It is compared with the tier the method\'s community rate implies (1M, 3M, 8M, 20M, 40M coins/hour = tiers 1 to 5). Ready = your tier is at least the method\'s, Close = one below, Not ready = two or more below. The tier thresholds are my judgement and unverified; the readiness confidence is high when you are clearly above or below, medium when it is near, low when something could not be checked. <b>Data confidence</b> is separate: how well the community rate was measured.</p>' + '<p class="hint">Hover a row for steps, requirements, top drops and how the confidence was set (high: 10+ contributors and 10+ tracked hours; medium: 3+ and 2+; low: less, or a formula). Repriced in amber means it differs from the community figure by more than 15 percent.</p></section>';
+    return h;
+}
+function tabMin(s) {
+    if (!REC) return '<p class="empty">Recipe data not loaded.</p>';
+    const crafted = new Set(s.me.player_data?.crafted_generators || []); const types = {};
+    for (const [id, nm] of Object.entries(REC.names)) { const m = /^([A-Z0-9_]+)_GENERATOR_(\d+)$/.exec(id); if (!m || !/Minion/.test(nm)) continue; (types[m[1]] ||= { name: nm.replace(/ Minion.*$/, ''), max: 0 }).max = Math.max(types[m[1]].max, +m[2]); }
+    const rows = Object.entries(types).map(([t, d]) => {
+        let hi = 0; for (let n = 1; n <= d.max; n++) if (crafted.has(t + '_' + n)) hi = n;
+        const nextId = hi < d.max ? t + '_GENERATOR_' + (hi + 1) : null; const prevId = t + '_GENERATOR_' + hi;
+        const nxt = nextId && REC.recipes[nextId] ? craftCost(s, nextId, hi ? new Set([prevId]) : null) : { c: null };
+        let toMax = 0, okMax = true; for (let n = hi + 1; n <= d.max; n++) { const idn = t + '_GENERATOR_' + n, c = REC.recipes[idn] ? craftCost(s, idn, n > hi + 1 || hi ? new Set([t + '_GENERATOR_' + (n - 1)]) : null) : { c: null }; if (c.c == null) okMax = false; else toMax += c.c; }
+        return { t, name: d.name, max: d.max, hi, next: nxt.c, nextOk: nxt.ok, toMax, okMax };
+    });
+    const done = rows.filter((r) => r.hi >= r.max).length;
+    rows.sort((a, b) => (a.hi >= a.max) - (b.hi >= b.max) || (a.next ?? 1e18) - (b.next ?? 1e18));
+    return '<section><h3>Minions</h3><p class="hint">' + rows.length + ' minion types (from NEU-REPO recipes). Tiers crafted come from the API (player_data.crafted_generators): <b>' + done + '</b> types at max tier. Costs are craft cost only (Bazaar buy price for ingredients, crafting sub-items when cheaper), no AH. "Next tier" excludes the tier below you already have. "To max" assumes you craft each tier in order, reusing the previous minion. Costs marked ~ have an unpriced ingredient and are understated. Some minions need special items or unlocks that this does not check. Max tier per type is the highest tier with a recipe in the data (usually XI).</p>' +
+        tbl(['Minion', 'Tier', 'Next tier cost', 'Cost to max'], rows.map((r) => '<tr class="' + (r.hi >= r.max ? 'maxed' : '') + '"><td style="text-align:left">' + esc(r.name) + '</td><td style="text-align:left">' + (r.hi ? roman(r.hi) : '-') + ' / ' + roman(r.max) + (r.hi >= r.max ? ' (max)' : '') + '</td><td>' + (r.hi >= r.max ? '-' : coins(r.next) + (r.nextOk ? '' : ' ~')) + '</td><td>' + (r.hi >= r.max ? '-' : coins(r.toMax) + (r.okMax ? '' : ' ~')) + '</td></tr>').join('')) + '</section>';
+}
+// Caps that can be raised beyond the base level. UNVERIFIED against the API: sources are the wiki Skills page, the fandom Taming page and a community Foraging guide; the tracker judges against the Hypixel skills resource maxLevel.
+const CAP_NOTE = { farming: ' Cap can be raised by Jacob\'s Contest gold medal perks (up to +10, per wiki).', taming: ' Cap can be raised from 50 by giving George pets (per fandom wiki, unverified).', foraging: ' Cap can be raised by Fig, Mangrove and Helix log collections (per community guide, unverified).', combat: '', mining: '', fishing: '', enchanting: '', alchemy: '', carpentry: '', runecrafting: '', social: '', hunting: '' };
+const ROMAN = ['0','I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII','XIII','XIV','XV','XVI','XVII','XVIII','XIX','XX'];
+const roman = (n) => ROMAN[n] || String(n);
+function prettyName(id) {
+    const m = RES.items[id]?.name; if (m) return strip(m);
+    const e = id.match(/^ENCHANTMENT_(?:ULTIMATE_)?(.+)_(\d+)$/); if (e) return e[1].split('_').map(cap).join(' ') + ' ' + roman(+e[2]);
+    return id.split('_').map(cap).join(' ');
+}
+const cap = (w) => w.charAt(0) + w.slice(1).toLowerCase();
+function fakeItem(id, name) { return { Count: 1, tag: { ExtraAttributes: { id: /^ENCHANTMENT_/.test(id) ? 'ENCHANTED_BOOK' : id }, display: { Name: '\u00a7f' + name } } }; }
+const PV_Q = new Set(); let pvT = 0; // bazaar/collection ids whose texture needs the NEU repo (Hypixel items.paper placeholder or no entry): fetch once, then re-render
+function productVisual(id) {
+    const meta = RES.items[id]; const k = /^ENCHANTMENT_/.test(id) ? 'ENCHANTED_BOOK' : id;
+    if (!(k in NEU_MODEL) && (!meta || meta.material === 'PAPER' || (meta.material === 'SKULL_ITEM' && !meta.skin))) { PV_Q.add(k); clearTimeout(pvT); pvT = setTimeout(async () => { const ids = [...PV_Q]; PV_Q.clear(); await neuModels(ids.map((i) => ({ tag: { ExtraAttributes: { id: i } } })).map((x) => [x])); render(); }, 150); }
+    return visual(fakeItem(id, prettyName(id)));
+}
+
+// ---- Collections ----
+function collectionAmounts(s) {
+    const mine = s.me.collection || {}, total = {};
+    for (const m of Object.values(s.p.members)) for (const [k, v] of Object.entries(m.collection || {})) total[k] = (total[k] || 0) + v;
+    return { mine, total, members: Object.values(s.p.members).filter((m) => m.collection).length };
+}
+const COL_CATS = [['FARMING', 'Farming', 'item/diamond_hoe'], ['MINING', 'Mining', 'item/diamond_pickaxe'], ['COMBAT', 'Combat', 'item/iron_sword'], ['FORAGING', 'Foraging', 'block/jungle_log'], ['FISHING', 'Fishing', 'item/fishing_rod'], ['RIFT', 'Rift', 'item/ender_eye']];
+function tabCol(s) {
+    const { mine, total, members } = collectionAmounts(s); const cat = s.colCat || 'FARMING';
+    let h = '<section><h3>Collections</h3><div class="picker">' + COL_CATS.map(([k, n, ic]) => '<button class="tab' + (k === cat ? ' on' : '') + '" data-cc="' + k + '">' + tabIcon(ic) + n + '</button>').join('') + '</div>';
+    if (!Object.keys(mine).length && !Object.keys(total).length) return h + '<p class="empty">No collection data: this player has the Collections API setting turned off (or no profile data).</p></section>';
+    h += '<p class="hint">Amounts are the co-op total (' + members + ' member' + (members === 1 ? '' : 's') + ' with collection data); your own amount is in the hover. Tier is computed from the co-op total. Hover a tile for progress to the next tier.</p><div class="grid wide" style="grid-template-columns:repeat(8,92px)">';
+    for (const [id, def] of Object.entries(RES.collections[cat]?.items || {})) {
+        const amt = total[id] || 0; const tiers = def.tiers || [];
+        let tier = 0; for (const t of tiers) if (amt >= t.amountRequired) tier = t.tier;
+        const next = tiers.find((t) => t.tier === tier + 1); const prev = tiers.find((t) => t.tier === tier);
+        let tip = '<div style="color:#fa0;font-weight:700">' + esc(def.name) + ' ' + (tier ? roman(tier) : '0') + '</div>' +
+            '<div style="color:#aaa">Co-op total: <span style="color:#fff">' + num(amt) + '</span></div><div style="color:#aaa">Your amount: <span style="color:#fff">' + num(mine[id] || 0) + '</span></div>';
+        if (next) {
+            const lo = prev ? prev.amountRequired : 0, hi = next.amountRequired;
+            tip += '<div style="color:#aaa">Progress to tier ' + roman(next.tier) + ': <span style="color:#ff5">' + num(amt - lo) + '</span>/<span style="color:#5f5">' + num(hi - lo) + '</span> <span style="color:#55f">(' + (((amt - lo) / (hi - lo)) * 100).toFixed(1) + '%)</span></div>' +
+                '<div style="color:#aaa">Amount for tier ' + roman(next.tier) + ': <span style="color:#fff">' + num(hi) + '</span> (' + num(hi - amt) + ' to go)</div>' +
+                '<div style="color:#aaa;margin-top:4px">Tier ' + roman(next.tier) + ' rewards:</div>' + (next.unlocks || []).map((u) => '<div style="color:#fff">' + esc(strip(u)) + '</div>').join('');
+        } else tip += '<div style="color:#5f5">Max tier</div>';
+        h += '<div class="slot has' + (tier && !next ? ' maxed' : '') + '" style="width:92px;height:70px;flex-direction:column;gap:2px" data-tip="' + esc(tip) + '">' + productVisual(id) + '<span style="font-size:11px;color:var(--dim);text-align:center;line-height:1.1">' + esc(def.name) + ' <b style="color:var(--accent)">' + (tier ? roman(tier) : '0') + '</b></span></div>';
+    }
+    return h + '</div></section>';
+}
+
+// ---- Bazaar GUI ----
+function bzPrice(n) { return n == null ? '-' : n >= 1000 ? num(n) : (Math.round(n * 10) / 10).toLocaleString(); }
+function bzRow(s, id) {
+    const p = s.bazaar.products[id]; if (!p) return '';
+    const buy = p.buy_summary?.[0]?.pricePerUnit, sell = p.sell_summary?.[0]?.pricePerUnit; const q = p.quick_status || {};
+    let r = '<tr class="bzrow" data-bzp="' + id + '" style="cursor:pointer"><td data-nid="' + id + '"><span class="bzico">' + productVisual(id) + '</span>' + prettyName(id) + '</td><td>' + bzPrice(buy) + '</td><td>' + bzPrice(sell) + '</td>';
+    if (s.bz.mode === 'adv') r += '<td>' + num(q.buyOrders) + ' / ' + num(q.buyVolume) + '</td><td>' + num(q.sellOrders) + ' / ' + num(q.sellVolume) + '</td><td>' + num(q.buyMovingWeek) + '</td><td>' + num(q.sellMovingWeek) + '</td>';
+    return r + '</tr>';
+}
+function bzTable(s, ids) {
+    const adv = s.bz.mode === 'adv';
+    let h = '<table class="bztable"><tr><th>Product</th><th>Buy price (instant buy)</th><th>Sell price (instant sell)</th>' + (adv ? '<th>Sell offers (orders / items)</th><th>Buy orders (orders / items)</th><th>Instant buys, 7d</th><th>Instant sells, 7d</th>' : '') + '</tr>';
+    h += ids.map((i) => bzRow(s, i)).join('') + '</table>';
+    return ids.length ? h : '<p class="empty">Nothing here.</p>';
+}
+function bzProduct(s, id) {
+    const p = s.bazaar.products[id]; const buy = p.buy_summary || [], sell = p.sell_summary || [];
+    const bi = buy[0]?.pricePerUnit, si = sell[0]?.pricePerUnit;
+    const book = (arr) => arr.slice(0, 8).map((x) => '<tr><td>' + bzPrice(x.pricePerUnit) + '</td><td>' + num(x.amount) + '</td><td>' + x.orders + '</td></tr>').join('');
+    return '<div class="bzbar"><span style="font-size:18px;font-weight:650" data-nid="' + esc(id) + '">' + productVisual(id) + ' ' + esc(prettyName(id)) + '</span><span class="hint">' + esc(id) + '</span></div><div id="bzlore" class="tt" style="position:static;display:block;max-width:420px;margin:6px 0">' + nidTip(id, true) + '</div>' +
+        '<div class="statgrid"><div class="stat"><div class="k">Buy Instantly</div><div class="v">' + bzPrice(bi) + '</div></div><div class="stat"><div class="k">Sell Instantly</div><div class="v">' + bzPrice(si) + '</div></div>' +
+        '<div class="stat"><div class="k">Create Buy Order (top + 0.1)</div><div class="v">' + bzPrice(si != null ? si + 0.1 : null) + '</div></div><div class="stat"><div class="k">Create Sell Offer (best - 0.1)</div><div class="v">' + bzPrice(bi != null ? bi - 0.1 : null) + '</div></div>' +
+        '<div class="stat"><div class="k">Spread (offer - order)</div><div class="v">' + bzPrice(bi != null && si != null ? bi - si : null) + '</div></div></div>' +
+        '<div style="display:flex;gap:24px;flex-wrap:wrap;margin-top:12px"><div><div class="subgrp">Sell offers (what Buy Instantly takes), top 8</div><table class="bztable"><tr><th>Price</th><th>Items</th><th>Offers</th></tr>' + book(buy) + '</table></div>' +
+        '<div><div class="subgrp">Buy orders (what Sell Instantly fills), top 8</div><table class="bztable"><tr><th>Price</th><th>Items</th><th>Orders</th></tr>' + book(sell) + '</table></div></div>';
+}
+let BZ_INDEX = null;
+function bzIndex(s) {
+    if (BZ_INDEX && BZ_INDEX.n === Object.keys(s.bazaar.products).length) return BZ_INDEX;
+    const idx = BZ_TREE.map((c) => ({}));
+    for (const id of Object.keys(s.bazaar.products)) { const [ci, sub] = bzPlace(id); (idx[ci][sub] = idx[ci][sub] || []).push(id); }
+    BZ_INDEX = { idx, n: Object.keys(s.bazaar.products).length }; return BZ_INDEX;
+}
+function tabBz(s) {
+    s.bz = s.bz || { path: [], mode: 'direct', q: '' };
+    const bz = s.bz, { idx } = bzIndex(s), P = bz.path;
+    let h = '<section><h3>' + icon('Bazaar') + 'Bazaar</h3><div class="bzbar"><div class="bzcrumb"><a data-bz="">Bazaar</a>';
+    if (P[0] !== undefined) h += ' &#10142; <a data-bz="' + P[0] + '">' + BZ_TREE[P[0]][0] + '</a>';
+    if (P[1] !== undefined) h += ' &#10142; <a data-bz="' + P[0] + '|' + esc(P[1]) + '">' + esc(P[1]) + '</a>';
+    if (P[2] !== undefined) h += ' &#10142; ' + esc(prettyName(P[2]));
+    h += '</div><span style="flex:1"></span><input id="bzq" placeholder="Search all ' + Object.keys(s.bazaar.products).length + ' products" value="' + esc(bz.q) + '" style="width:260px"><button class="tab" data-clr="bzq" title="Clear search">&#10005; Clear</button><button class="tab' + (bz.mode === 'adv' ? ' on' : '') + '" data-bzmode="1">' + (bz.mode === 'adv' ? 'Advanced' : 'Direct') + ' mode</button></div>';
+    { const pr = lsGet('presets_bz', []); h += '<div class="bzbar"><span class="hint">Presets:</span>' + pr.map((p, i2) => '<span class="chip"><a data-bzx="preset|' + i2 + '">' + esc(p.name) + '</a><a data-bzx="pdel|' + i2 + '" title="Delete">&#10005;</a></span>').join('') + '<button class="tab" data-bzx="psave">+ Save current view</button></div>'; }
+    if (bz.q) {
+        const q = bz.q.toLowerCase(); const ids = Object.keys(s.bazaar.products).filter((id) => prettyName(id).toLowerCase().includes(q) || id.toLowerCase().includes(q)).slice(0, 150);
+        return h + bzTable(s, ids) + '<p class="hint">Showing up to 150 matches.</p></section>';
+    }
+    if (P[2] !== undefined) { if (!(CHART && CHART.kind === 'bz' && CHART.tag === P[2])) CHART = { kind: 'bz', tag: P[2], title: prettyName(P[2]), range: 'week' }; return h + bzProduct(s, P[2]) + chartHtml() + '</section>'; }
+    if (P[0] === undefined) {
+        h += '<div class="bzgui"><h4>Bazaar</h4><div class="bzgrid">' + BZ_TREE.map(([n, ic], i) => '<div class="bzslot" data-bz="' + i + '" data-tip="' + esc('<div style="color:#fa0;font-weight:700">' + n + '</div><div style="color:#aaa">' + Object.values(idx[i]).reduce((a, l) => a + l.length, 0) + ' products</div>') + '"><img src="' + texUrl(ic) + '" alt=""></div>').join('') + '</div></div>' +
+            '<div class="rows" style="margin-top:10px">' + BZ_TREE.map(([n], i) => '<div class="row"><a data-bz="' + i + '" style="cursor:pointer;color:var(--accent)">' + n + '</a><span class="detail">' + Object.values(idx[i]).reduce((a, l) => a + l.length, 0) + ' products</span></div>').join('') + '</div><p class="hint">Click a category, like in game. Structure (5 categories and their subcategories) is from the Hypixel SkyBlock wiki; which product sits in which subcategory is my own ID-based placement and can differ from the game (use the search box for any product). Prices are the live bazaar.</p>';
+        return h + '</section>';
+    }
+    if (P[1] === undefined) {
+        const subs = BZ_TREE[P[0]][2].map(([n]) => n).concat(idx[P[0]]['Other (unsorted)'] ? ['Other (unsorted)'] : []);
+        const avail = subs.filter((n) => (idx[P[0]][n] || []).length);
+        h += '<div class="bzgui"><h4>Bazaar &#10142; ' + BZ_TREE[P[0]][0] + '</h4><div class="bzgrid">' + avail.map((n) => { const list = idx[P[0]][n]; return '<div class="bzslot" data-bz="' + P[0] + '|' + esc(n) + '" data-tip="' + esc('<div style="color:#fa0;font-weight:700">' + n + '</div><div style="color:#aaa">' + list.length + ' products</div>') + '">' + productVisual(list[0]) + '</div>'; }).join('') + '</div></div>' +
+            '<div class="rows" style="margin-top:10px">' + avail.map((n) => '<div class="row"><a data-bz="' + P[0] + '|' + esc(n) + '" style="cursor:pointer;color:var(--accent)">' + esc(n) + '</a><span class="detail">' + idx[P[0]][n].length + ' products</span></div>').join('') + '</div>';
+        return h + '</section>';
+    }
+    const ids = (idx[P[0]][P[1]] || []).slice().sort((a, b) => prettyName(a).localeCompare(prettyName(b)));
+    return h + bzTable(s, ids) + '</section>';
+}
+
+// Attribute shard data: NEU-REPO constants/attribute_shards.json (full list incl. rarity, ability, family, shard id, per-level costs)
+let ATTR_P = null;
+function attrShards() { return ATTR_P || (ATTR_P = fetch('https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/constants/attribute_shards.json').then((r) => r.json()).catch(() => null)); }
+let REC = null, LB = null;
+const recP = fetch('recipes.json').then((r) => r.json()).then((d) => { REC = d; }).catch(() => {});
+const lbP = fetch('https://lb.tricked.pro/lowestbins').then((r) => r.json()).then((d) => { LB = d; }).catch(() => {});
+let POWERS = [];
+fetch('powers.json').then((r) => r.json()).then((l) => { POWERS = l; }).catch(() => {});
+const RCOL = { COMMON: '#fff', UNCOMMON: '#5f5', RARE: '#55f', EPIC: '#a0a', LEGENDARY: '#fa0' };
+function tabHunt(s) {
+    const acc = s.me.accessory_bag_storage || {}, un = new Set(acc.unlocked_powers || []);
+    let h = '<section><h3>Powerstones</h3>';
+    const known = new Set(POWERS.map((x) => x.power.toLowerCase()));
+    h += '<p class="hint">Unlocked powers: <b>' + [...un].filter((x) => known.has(x)).length + '/' + POWERS.length + '</b> stone powers. Selected power: <b>' + esc(acc.selected_power || 'none') + '</b>. Highest magical power: <b>' + (acc.highest_magical_power ?? '-') + '</b>. List of stones and requirements from the wiki (hypixelskyblock.minecraft.wiki/w/Power_Stone); unlocked state from the API (accessory_bag_storage.unlocked_powers).' +
+        ([...un].filter((x) => !known.has(x)).length ? ' Unlocked but not in the wiki list: ' + esc([...un].filter((x) => !known.has(x)).join(', ')) + '.' : '') + '</p>';
+    h += '<table class="floors lt"><thead><tr><th>Powerstone</th><th>Power</th><th>Requirement</th><th>Unlocked</th></tr></thead><tbody>' + POWERS.slice().sort((a, b) => (un.has(b.power.toLowerCase()) - un.has(a.power.toLowerCase())) || a.stone.localeCompare(b.stone)).map((x) => { const u = un.has(x.power.toLowerCase()); return '<tr><td style="text-align:left">' + esc(x.stone) + '</td><td style="text-align:left">' + esc(x.power) + '</td><td style="text-align:left">' + esc(x.req) + '</td><td style="text-align:left;color:' + (u ? '#5f5' : '#f55') + '">' + (u ? 'Yes' : 'No') + '</td></tr>'; }).join('') + '</tbody></table></section>';
+    { const miss = POWERS.filter((x) => !un.has(x.power.toLowerCase())).map((x) => ({ x, p: bzBuy(s, x.id) }));
+      const pr = miss.filter((m) => m.p != null).sort((a, b) => a.p - b.p), np = miss.filter((m) => m.p == null);
+      h += '<h4 style="margin:12px 0 4px">Missing powerstones, cheapest first (' + miss.length + ')</h4><p class="hint">Price = Bazaar instant-buy price of the stone item (ids matched by name to Bazaar product ids). Stones with no Bazaar price are listed last, unpriced.</p>' +
+        tbl(['Powerstone', 'Power', 'Bazaar buy', 'Requirement'], pr.concat(np).map((m) => '<tr><td style="text-align:left">' + esc(m.x.stone) + '</td><td style="text-align:left">' + esc(m.x.power) + '</td><td>' + (m.p == null ? 'no Bazaar price' : coins(m.p)) + '</td><td style="text-align:left">' + esc(m.x.req || '') + '</td></tr>').join('')) + '</section>'; }
+    const d = s.shardData;
+    if (!d) return h + '<section><h3>Hunting shards</h3><p class="empty">Could not load the shard list.</p></section>';
+    const A = d.attributes, owned = {}; for (const o of s.me.shards?.owned || []) owned[o.type] = o;
+    const stacks = s.me.attributes?.stacks || {}, lv = d.attribute_levelling;
+    const lvlOf = (a) => { const st = stacks[a.internalName.replace(/^ATTRIBUTE_SHARD_/, '').replace(/;\d+$/, '').toLowerCase()] || 0; const c = lv[a.rarity]; let t = 0, l = 0; for (let i = 0; i < c.length; i++) { t += c[i]; if (st >= t) l = i + 1; } return { st, l, max: l >= c.length, next: l < c.length ? t + 0 : 0, cost: c }; };
+    const rows = A.map((a) => ({ a, o: owned[a.bazaarName.replace(/^SHARD_/, '')], v: lvlOf(a) }));
+    const f = s.shF || 'all', r = s.shR || 'ALL';
+    const have = rows.filter((x) => x.o || x.v.st).length;
+    h += '<section><h3>Hunting shards</h3><p class="hint">Shard list: ' + A.length + ' shards from NEU-REPO constants/attribute_shards.json. Owned = in your Hunting Box or already syphoned (API shards.owned and attributes.stacks). You have <b>' + have + '/' + A.length + '</b> (' + rows.filter((x) => x.o).length + ' currently in the box). Fused: ' + (s.me.shards?.fused ?? 0) + '. Attribute levels use the per-rarity syphon costs in the same file; I have not verified them against in-game for every rarity.</p>';
+    h += '<div class="catbar">' + [['all', 'All'], ['have', 'Obtained'], ['miss', 'Missing']].map(([k, n]) => '<button class="tab' + (f === k ? ' on' : '') + '" data-shf="' + k + '">' + n + '</button>').join('') + ' ' + ['ALL', 'COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'].map((k) => '<button class="tab' + (r === k ? ' on' : '') + '" data-shr="' + k + '">' + k[0] + k.slice(1).toLowerCase() + '</button>').join('') + '</div>';
+    const vis = rows.filter((x) => (r === 'ALL' || x.a.rarity === r) && (f === 'all' || (f === 'have') === !!(x.o || x.v.st)));
+    h += '<p class="hint">Showing ' + vis.length + '.</p><table class="floors lt"><thead><tr><th>ID</th><th>Shard</th><th>Attribute</th><th>Rarity</th><th>Category</th><th>Box</th><th>Level</th></tr></thead><tbody>' + vis.map((x) => { const a = x.a, got = x.o || x.v.st; const tip = '<div style="color:' + RCOL[a.rarity] + ';font-weight:700">' + esc(a.displayName) + ' Shard</div><div style="color:#aaa">' + esc(a.abilityName) + '</div><div style="color:#aaa">' + esc((a.family || []).join(', ') || 'No family') + ' &middot; ' + esc(a.alignment) + '</div><div style="color:#aaa">Per-level syphons: ' + x.v.cost.join(', ') + '</div>' + (x.v.st ? '<div style="color:#fff">Syphoned: ' + x.v.st + '</div>' : '');
+        return '<tr data-tip="' + esc(tip) + '" style="opacity:' + (got ? 1 : 0.55) + '"><td style="text-align:left">' + esc(a.shardId) + '</td><td style="text-align:left;color:' + RCOL[a.rarity] + '">' + esc(a.displayName) + '</td><td style="text-align:left">' + esc(a.abilityName) + '</td><td style="text-align:left">' + a.rarity[0] + a.rarity.slice(1).toLowerCase() + '</td><td style="text-align:left">' + esc(a.alignment) + '</td><td>' + (x.o ? x.o.amount_owned : '-') + '</td><td>' + (x.v.st ? x.v.l + (x.v.max ? ' (max)' : '') : '-') + '</td></tr>'; }).join('') + '</tbody></table></section>';
+    { const miss = rows.filter((x) => !(x.o || x.v.st)).map((x) => ({ a: x.a, p: bzBuy(s, x.a.bazaarName) }));
+      const pr = miss.filter((m) => m.p != null).sort((a, b) => a.p - b.p), np = miss.filter((m) => m.p == null);
+      h += '<section><h3>Missing hunting shards, cheapest first (' + miss.length + ')</h3><p class="hint">Price = Bazaar instant-buy of the shard (' + pr.length + ' priced, ' + np.length + ' with no Bazaar price' + (np.length ? ': ' + esc(np.map((m) => m.a.displayName).join(', ')) + ', listed last unpriced' : '') + '). Missing = not in your Hunting Box and no syphon progress.</p>' +
+        tbl(['Shard', 'Attribute', 'Rarity', 'Category', 'Bazaar buy'], pr.concat(np).map((m) => '<tr><td style="text-align:left;color:' + RCOL[m.a.rarity] + '">' + esc(m.a.displayName) + '</td><td style="text-align:left">' + esc(m.a.abilityName) + '</td><td style="text-align:left">' + esc(m.a.rarity) + '</td><td style="text-align:left">' + esc((m.a.family || []).join(', ')) + '</td><td>' + (m.p == null ? 'no Bazaar price' : coins(m.p)) + '</td></tr>').join('')) + '</section>'; }
+    return h;
+}
+document.addEventListener('click', (e) => {
+    if (!STATE) return;
+    const z = e.target.closest('[data-bz],[data-bzp],[data-bzmode],[data-cc],[data-shf],[data-shr],[data-ah],[data-bzx],[data-mm]'); if (!z) return;
+    if (z.dataset.mm) { const [k, v] = z.dataset.mm.split('|'); const m = STATE.mm; if (k === 'cat') m.cat = v; if (k === 'mine') m.mine = !m.mine; if (k === 'kuudra') { m.kuudra = !m.kuudra; if (!m.kuudra && m.cat === 'Kuudra') m.cat = ''; } render(); return; }
+    if (z.dataset.bzx) { bzxClick(z.dataset.bzx); return; }
+    if (z.dataset.ah) { ahClick(z.dataset.ah); return; }
+    if (z.dataset.shf) STATE.shF = z.dataset.shf; if (z.dataset.shr) STATE.shR = z.dataset.shr;
+    STATE.bz = STATE.bz || { path: [], mode: 'direct', q: '' };
+    if (z.dataset.cc) STATE.colCat = z.dataset.cc;
+    if (z.dataset.bzmode) STATE.bz.mode = STATE.bz.mode === 'adv' ? 'direct' : 'adv';
+    if (z.dataset.bz !== undefined) { STATE.bz.q = ''; const [a, b] = z.dataset.bz.split('|'); STATE.bz.path = a === '' ? [] : b === undefined ? [+a] : [+a, b]; }
+    if (z.dataset.bzp) { STATE.bz.q = ''; } if (z.dataset.bzp) STATE.bz.path = [...STATE.bz.path.slice(0, 2), z.dataset.bzp];
+    render();
+});
+document.addEventListener('input', (e) => { if ((e.target.id === 'ahq' || e.target.id === 'ahl') && STATE) { const iid = e.target.id; STATE.ah[iid === 'ahq' ? 'q' : 'lore'] = e.target.value; STATE.ah.page = 0; renderSoon(); return; }
+    if (e.target.id === 'bzq' && STATE) { STATE.bz.q = e.target.value; renderSoon(); } });
+document.addEventListener('click', (e) => {
+    if (!STATE) return;
+    const t = e.target.closest('[data-tab],[data-ep],[data-bp]'); if (!t) return;
+    if (t.dataset.tab) STATE.tab = t.dataset.tab; if (t.dataset.ep !== undefined) STATE.enderPage = +t.dataset.ep; if (t.dataset.bp !== undefined) STATE.bpSel = +t.dataset.bp;
+    render();
+});
+$('#setkey').addEventListener('click', () => {
+    const cur = getKey();
+    const k = prompt('Hypixel API key (stored only in this browser):', cur);
+    if (k !== null) setKey(k.trim());
+    $('#keybanner').classList.add('hidden');
+});
+$('#load').addEventListener('click', () => {
+    const ign = $('#ign').value.trim(); histAdd('ign', ign);
+    if (ign) loadPlayer(ign).catch(showErr);
+});
+$('#keybanner').classList.add('hidden');
+
+$('#ign').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#load').click(); });
+document.addEventListener('change', (e) => { if (e.target.id === 'profsel') loadPlayer(e.target.dataset.ign, e.target.value).catch(showErr); });
+const q = new URLSearchParams(location.search).get('player');
+if (q) { $('#ign').value = q; $('#load').click(); }
+
+{ const f = lsGet('lorefont', 'mono'); document.body.dataset.font = f; const sel = document.getElementById('fontsel'); if (sel) { sel.value = f; sel.addEventListener('change', () => { document.body.dataset.font = sel.value; lsSet('lorefont', sel.value); const pv = document.createElement('div'); toast('Lore font: ' + sel.options[sel.selectedIndex].text.replace('Lore font: ', '')); }); } }
+
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-clr]'); if (!b || !STATE) return; const id = b.dataset.clr; clearTimeout(RDT); if (id === 'ahq') { STATE.ah.q = ''; STATE.ah.page = 0; } else if (id === 'ahl') { STATE.ah.lore = ''; STATE.ah.page = 0; if ('onlyLore' in STATE.ah) STATE.ah.onlyLore = false; } else if (id === 'bzq') STATE.bz.q = ''; render(); const el = document.getElementById(id); if (el) el.focus(); });
+
+function profSel(s) {
+    const mode = (x) => { const g = x.game_mode || x.members?.[s.uuid]?.profile?.game_mode; return g ? { ironman: 'Iron Man', island: 'Stranded', bingo: 'Bingo' }[g] || prettyKey(g) : 'Classic'; };
+    const card = (x) => { const m = x.members?.[s.uuid] || {}, n = Object.keys(x.members || {}).length, sel = x.cute_name === s.p.cute_name; const lvl = ((m.leveling?.experience || 0) / 100);
+        return '<div class="pcard' + (sel ? ' cur' : '') + '" data-ps="pick|' + esc(x.cute_name) + '"><div class="pn">' + esc(x.cute_name) + (sel ? ' <span class="pb">viewing</span>' : '') + (x.selected ? ' <span class="pb g">last played in game</span>' : '') + '</div><div class="pm">' + mode(x) + ' &middot; ' + (n > 1 ? 'Co-op, ' + n + ' members' : 'Solo') + '</div><div class="pm">SkyBlock level ' + (lvl ? lvl.toFixed(0) : '?') + (x.created_at ? ' &middot; created ' + new Date(x.created_at).toLocaleDateString() : '') + '</div></div>'; };
+    const cur = s.p, open = !!s.psOpen;
+    return '<div class="psel"><button class="tab" data-ps="toggle" title="Switch profile">' + tabIcon('item/name_tag') + esc(cur.cute_name) + ' &#9662;</button>' + (open ? '<div class="plist">' + s.profiles.slice().sort((a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0) || ((b.members?.[s.uuid]?.leveling?.experience || 0) - (a.members?.[s.uuid]?.leveling?.experience || 0))).map(card).join('') + '<div class="pm" style="padding:4px 8px">Mode shows Classic when the API gives no mode field. Level is read from this player on each profile.</div></div>' : '') + '</div>';
+}
+document.addEventListener('click', (e) => { const z = e.target.closest?.('[data-ps]'); if (!STATE) return; if (!z) { if (STATE.psOpen) { STATE.psOpen = false; render(); } return; } const [k, v] = z.dataset.ps.split('|'); if (k === 'toggle') { STATE.psOpen = !STATE.psOpen; render(); } else if (k === 'pick') { STATE.psOpen = false; if (v === STATE.p.cute_name) { render(); return; } loadPlayer(STATE.ign, v).catch(showErr); } });
+
+document.addEventListener('click', (e) => { const nb = e.target.closest?.('[data-nwview]'); if (nb && STATE) { STATE.nwView = nb.dataset.nwview; render(); return; } });
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-accsort]'); if (!b || !STATE) return; const ST = STATE.accSort = STATE.accSort || { k: 'default', d: 1 }; const k = b.dataset.accsort; if (ST.k === k && k !== 'default') ST.d = -ST.d; else { ST.k = k; ST.d = ['rarity', 'mp', 'recomb', 'price'].includes(k) ? -1 : 1; } render(); });
+
+// ---- auto refresh. Prices (Bazaar + lowest BIN) every 2 min; full profile reload every 6 min. Hypixel's key limit is 300 requests per 5 min (per a 2024 Hypixel forum post, not re-verified in the current docs); a profile reload is roughly 5 to 8 requests, so this stays far below it.
+// It pauses while the tab is hidden, backs off (x2, up to 16 min) after any error, and never re-renders the Market and Auction House tabs (so a search in progress is not wiped); their data is still refreshed in memory.
+const AR = { on: lsGet('autorefresh', true), tick: 0, busy: false, err: 0, last: null, timer: 0 };
+function arPaint() { const b = document.getElementById('arbtn'), t = document.getElementById('arstat'); if (b) b.textContent = 'Auto-refresh: ' + (AR.on ? 'on' : 'off'); if (t) t.textContent = AR.last ? 'Data updated ' + AR.last.toLocaleTimeString() + (AR.err ? ' (last refresh failed, retrying later)' : '') : ''; }
+async function arRun() {
+    if (!AR.on || AR.busy || document.hidden || !STATE) return; AR.busy = true;
+    try {
+        AR.tick++;
+        const [bz, lb] = await Promise.all([j('https://api.hypixel.net/v2/skyblock/bazaar'), fetch('https://lb.tricked.pro/lowestbins').then((r) => r.ok ? r.json() : Promise.reject(new Error('lb ' + r.status)))]);
+        STATE.bazaar = bz; LB = lb; STATE.nw = null; STATE._ownAcc = null;
+        if (AR.tick % 3 === 0) await loadPlayer(STATE.ign, STATE.p?.cute_name, true);
+        else if (!['mk', 'ah'].includes(STATE.tab)) { const y = window.scrollY; render(); window.scrollTo(0, y); }
+        AR.last = new Date(); AR.err = 0;
+    } catch (e) { AR.err = Math.min(AR.err + 1, 3); }
+    AR.busy = false; arPaint(); arSchedule();
+}
+function arSchedule() { clearTimeout(AR.timer); if (AR.on) AR.timer = setTimeout(arRun, 120000 * Math.pow(2, AR.err)); }
+document.addEventListener('click', (e) => { if (e.target.id !== 'arbtn') return; AR.on = !AR.on; localStorage.setItem('autorefresh', JSON.stringify(AR.on)); if (AR.on) arSchedule(); else clearTimeout(AR.timer); arPaint(); });
+AR.last = new Date(); arPaint(); arSchedule();
+
+document.addEventListener('change', (e) => { if (e.target.id === 'ahstars' && STATE?.ah) { STATE.ah.stars = e.target.value; STATE.ah.page = 0; render(); } });
+
+// Compare two players: the second player is loaded with the same pipeline as the first (loadPlayer in compare mode) so every number uses the same method on both sides.
+function cmpVals(S) {
+    const me = S.me, exp = me.player_data?.experience || {}, V = {};
+    const nw = S.nw; V.nw = nw ? nw.total : null; V.nwnc = nw ? nw.nc : null; V.coins = (me.currencies?.coin_purse || 0) + (S.p.banking?.balance || 0) + (me.profile?.bank_account || 0);
+    V.sblvl = (me.leveling?.experience || 0) / 100;
+    let sum = 0, cnt = 0; V.skills = {};
+    for (const k of SKILL_NAMES) { const def = RES.skills[k.toUpperCase()]; const xp = exp['SKILL_' + k.toUpperCase()] || 0; if (!def) { V.skills[k] = null; continue; } const r = levelFrom(xp, def.levels.map((l) => l.totalExpRequired), def.maxLevel); V.skills[k] = { v: r.lvl + r.frac, t: lvlStr(r) }; sum += r.lvl + r.frac; cnt++; }
+    V.avg = cnt ? sum / cnt : null;
+    V.sl = {}; const bosses = me.slayer?.slayer_bosses || {};
+    for (const k of SLAYER_KEYS) { const b = bosses[k]; V.sl[k] = { lv: b ? slayerLevel(k, b.xp || 0) : 0, xp: b?.xp || 0 }; }
+    const dg = me.dungeons || {}, ct = dg.dungeon_types?.catacombs || {}; const cl = cataLevel(ct.experience || 0); V.cata = { v: cl.lvl + cl.frac, t: lvlStr(cl) }; V.secrets = dg.secrets || 0;
+    V.classes = {}; for (const c of ['healer', 'mage', 'berserk', 'archer', 'tank']) { const r = cataLevel(dg.player_classes?.[c]?.experience || 0); V.classes[c] = { v: r.lvl + r.frac, t: lvlStr(r) }; }
+    V.pets = (me.pets_data?.pets || []).length; V.fairy = me.fairy_soul?.total_collected ?? null; V.museum = S.museumVal ?? null;
+    return V;
+}
+function tabCmp(s) {
+    const c = s.cmp; let h = '<section><h3>' + tabIcon('item/compass') + 'Compare players</h3><div class="bzbar"><input id="cmpign" placeholder="Other player (IGN)" value="' + esc(c?.ign || '') + '" style="width:200px" autocomplete="off" autocapitalize="off"><input id="cmpprof" placeholder="Profile (blank = last played)" value="' + esc(c?.prof || '') + '" style="width:210px" autocomplete="off" autocapitalize="off"><button class="tab" data-cmp="go">' + tabIcon('item/compass') + 'Compare</button></div>';
+    h += '<p class="hint">Compares ' + esc(s.ign) + ' (profile "' + esc(s.p.cute_name) + '") with another player. Both sides are loaded and calculated the same way (same skill tables, slayer tables, Networth pricing). Green = higher.</p>';
+    if (!c) return h + '</section>';
+    if (c.loading) return h + '<p class="empty">Loading ' + esc(c.ign) + '...</p></section>';
+    if (c.err) return h + '<p class="empty">Could not compare: ' + esc(c.err) + '</p></section>';
+    const B = c.s, a = cmpVals(s), b = cmpVals(B);
+    const note = c.prof && c.prof.toLowerCase() !== B.p.cute_name.toLowerCase() ? '<p class="hint">No profile named "' + esc(c.prof) + '" for ' + esc(B.ign) + ', so their last played profile "' + esc(B.p.cute_name) + '" is shown.</p>' : '';
+    const cell = (x, y, f) => { const win = x != null && y != null && x > y; return '<td' + (win ? ' style="color:#5f5;font-weight:700"' : '') + '>' + (x == null ? '-' : f(x)) + '</td>'; };
+    const row = (label, x, y, f, tx, ty) => '<tr><td style="text-align:left">' + label + '</td>' + cell(x, y, tx ? () => tx : f) + cell(y, x, ty ? () => ty : f) + '</tr>';
+    const money = (n) => coins(n);
+    let t = '<div class="tblwrap"><table class="floors lt"><thead><tr><th style="text-align:left"></th><th>' + esc(s.ign) + '<br><span class="hint">' + esc(s.p.cute_name) + '</span></th><th>' + esc(B.ign) + '<br><span class="hint">' + esc(B.p.cute_name) + '</span></th></tr></thead><tbody>';
+    const sec = (n) => '<tr><td colspan="3" style="text-align:left;color:var(--dim)"><b>' + n + '</b></td></tr>';
+    t += sec('Wealth') + row('Networth', a.nw, b.nw, money) + row('Non-cosmetic networth', a.nwnc, b.nwnc, money) + row('Purse + bank', a.coins, b.coins, money) + row('Museum value', a.museum, b.museum, money);
+    t += sec('Progress') + row('SkyBlock level', a.sblvl, b.sblvl, (n) => n.toFixed(1)) + row('Fairy souls', a.fairy, b.fairy, num) + row('Pets', a.pets, b.pets, num);
+    t += sec('Skills') + row('Skill average', a.avg, b.avg, (n) => n.toFixed(2));
+    for (const k of SKILL_NAMES) t += row(icon(k) + prettyKey(k), a.skills[k]?.v, b.skills[k]?.v, null, a.skills[k]?.t, b.skills[k]?.t);
+    t += sec('Slayers (level, XP)');
+    for (const k of SLAYER_KEYS) t += row(icon(k) + prettyKey(k), a.sl[k].xp, b.sl[k].xp, null, a.sl[k].lv + ' (' + fmt(a.sl[k].xp) + ')', b.sl[k].lv + ' (' + fmt(b.sl[k].xp) + ')');
+    t += sec('Dungeons') + row('Catacombs', a.cata.v, b.cata.v, null, a.cata.t, b.cata.t) + row('Secrets', a.secrets, b.secrets, num);
+    for (const k of ['healer', 'mage', 'berserk', 'archer', 'tank']) t += row(prettyKey(k), a.classes[k].v, b.classes[k].v, null, a.classes[k].t, b.classes[k].t);
+    return h + note + t + '</tbody></table></div><p class="hint">Not compared yet: Magical Power and stats (not computed on this site). A "-" means the API did not report it. Networth uses the same price list and rules for both players.</p></section>';
+}
+async function cmpGo() {
+    const a = STATE; if (!a) return; const ign = ($('#cmpign')?.value || '').trim(), prof = ($('#cmpprof')?.value || '').trim(); if (!ign) return;
+    a.cmp = { ign, prof, loading: true }; render();
+    try {
+        if (!NWP) { nwLoad(); await nwLoad.p; } if (!NWP) throw new Error('price list not loaded');
+        const B = await loadPlayer(ign, prof || undefined, true, true); B.nw = nwCompute(B); if (!a.nw) a.nw = nwCompute(a);
+        a.cmp = { ign: B.ign, prof, s: B };
+    } catch (err) { a.cmp = { ign, prof, err: String(err.message || err) }; }
+    if (STATE === a) render();
+}
+document.addEventListener('click', (e) => { if (e.target.closest?.('[data-cmp]')) cmpGo(); });
+document.addEventListener('keydown', (e) => { if (e.target.id === 'cmpign' || e.target.id === 'cmpprof') { if (e.key === 'Enter') cmpGo(); } });
