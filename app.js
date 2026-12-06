@@ -951,7 +951,7 @@ const AH_R = ['ALL', 'COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC'
 const AH_PER = 24;
 async function ahLoad() {
     if (AH.started) return; AH.started = true;
-    const take = (d) => { for (const a of d.auctions) if (!a.claimed) AH.items.push({ n: a.item_name, l: a.item_lore, t: a.tier, c: a.category, p: a.bin ? a.starting_bid : Math.max(a.highest_bid_amount || 0, a.starting_bid), b: !!a.bin, e: a.end, u: a.uuid, s: a.auctioneer, bids: (a.bids || []).length, ib: a.item_bytes }); };
+    const gen = AH.gen = (AH.gen || 0) + 1; const seen = new Set(); const take = (d) => { if (gen !== AH.gen) return; for (const a of d.auctions) if (!a.claimed && !seen.has(a.uuid)) { seen.add(a.uuid); AH.items.push({ n: a.item_name, l: a.item_lore, t: a.tier, c: a.category, p: a.bin ? a.starting_bid : Math.max(a.highest_bid_amount || 0, a.starting_bid), b: !!a.bin, e: a.end, u: a.uuid, s: a.auctioneer, bids: (a.bids || []).length, ib: a.item_bytes }); } };
     try {
         const f = async (p) => { const r = await fetch('https://api.hypixel.net/v2/skyblock/auctions?page=' + p); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
         const d0 = await f(0); AH.total = d0.totalPages; AH.at = d0.lastUpdated; take(d0); AH.loaded = 1; ahRender();
