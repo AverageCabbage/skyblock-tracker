@@ -1,0 +1,27 @@
+name: snapshot
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: snapshot
+  cancel-in-progress: false
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: data
+      - name: Take snapshot
+        run: node snapshot.mjs
+      - name: Publish data branch (single commit)
+        run: |
+          git config user.name "snapshot-bot"
+          git config user.email "noreply@users.noreply.github.com"
+          git checkout --orphan data-new
+          git add -A
+          git commit -q -m "snapshot $(date -u +%FT%TZ)"
+          git push -q --force origin data-new:data
