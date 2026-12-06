@@ -311,7 +311,7 @@ function cataTip(name, xp) {
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
     ['overview', 'Overview', 'item/diamond_sword'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
-    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'],
+    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
 
@@ -406,7 +406,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: (x) => { const o = tabOverview(x), mk = '<section><h3>' + icon('Slayers') + 'Slayers</h3>', i = o.indexOf(mk); return i < 0 ? o + tabWeight(x) : o.slice(0, i) + tabWeight(x) + o.slice(i); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), mk = '<section><h3>' + icon('Slayers') + 'Slayers</h3>', i = o.indexOf(mk); return i < 0 ? o + tabWeight(x) : o.slice(0, i) + tabWeight(x) + o.slice(i); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     content.innerHTML = html;
@@ -1930,3 +1930,19 @@ function lilyWeight(me, slayerOrder) {
 const SW_STAGES = [['Early Game', 0, 2000], ['Mid Game', 2000, 7000], ['Late Game', 7000, 10000], ['Early End', 10000, 15000], ['End Game', 15000, 30000], ['No Life', 30000, Infinity]];
 const LILY_RANKS = [['Bronze', 0, 13425], ['Silver', 13425, 17900], ['Gold', 17900, 24500], ['Platinum', 24500, 37000], ['Diamond', 37000, 44500], ['Grandmaster', 44500, 50000], ['Prestigious', 50000, Infinity]];
 const stageTbl = (name, list, val) => { const cur = list.findIndex(([, a, b]) => val >= a && val < b); return '<table class="floors lt"><thead><tr><th style="text-align:left">' + name + '</th><th>From</th><th>To</th><th></th></tr></thead><tbody>' + list.map(([n, a, b], i) => '<tr' + (i === cur ? ' style="background:#2a3a1f;font-weight:700"' : '') + '><td style="text-align:left">' + n + '</td><td>' + a.toLocaleString() + '</td><td>' + (b === Infinity ? '+' : b.toLocaleString()) + '</td><td style="color:#5f5">' + (i === cur ? '\u25c0 you (' + val.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ')' : '') + '</td></tr>').join('') + '</tbody></table>'; };
+
+// ---- Miscellaneous tab. Pet milestones: player_stats.pets.milestone.{ores_mined, sea_creatures_killed}. The next-pet targets (20,000 ores, 250 sea creatures) are only what SkyHelper's output implies for this account (8,593 + 11,407 and 45 + 205); the full tier list is not verified, so beyond the next target nothing is shown.
+const PET_MILESTONES = [['ores_mined', 'Ores Mined', 'item/iron_pickaxe', 20000], ['sea_creatures_killed', 'Sea Creatures Killed', 'item/fishing_rod', 250]];
+function tabMisc(s) {
+    const pm = s.me.player_stats?.pets?.milestone || {};
+    const tt = (n, lines) => '<div style="color:#fa0;font-weight:700">' + esc(n) + '</div>' + lines.map((l) => '<div style="color:#aaa">' + l + '</div>').join('');
+    const stat = (k, v, tip, ic) => '<div class="stat"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><div class="k">' + (ic ? tabIcon(ic) : '') + esc(k) + '</div><div class="v">' + v + '</div></div>';
+    let h = '<section><h3>' + tabIcon('item/bone') + 'Pet milestones</h3><div class="statgrid">';
+    for (const [k, label, ic, next] of PET_MILESTONES) {
+        const v = pm[k]; const have = v != null;
+        const left = have ? Math.max(0, next - v) : null;
+        const val = have ? Math.round(v).toLocaleString() + (left > 0 ? ' <small>(' + left.toLocaleString() + ' to next pet)</small>' : ' <small>(target reached)</small>') : '-';
+        h += stat(label, val, tt(label, ['player_stats.pets.milestone.' + k, have ? 'Exact: ' + v.toLocaleString() : 'Not in API data for this profile', 'Next-pet target ' + next.toLocaleString() + ' is implied by the SkyHelper bot output, not read from a source file.']), ic);
+    }
+    return h + '</div></section>';
+}
