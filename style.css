@@ -190,3 +190,5 @@ h1 .logo{width:32px;height:32px;image-rendering:pixelated;vertical-align:-6px;ma
 .floors.slayt th{text-align:right}.floors.slayt th:first-child{text-align:left}
 @media(max-width:700px){.floors.slayt th,.floors.slayt td{padding:6px 4px;font-size:12.5px}.floors.slayt td:first-child{padding-left:2px}}
 #ahstars{background:#1b1e24;color:#e6e6e6;border:1px solid #2f333b;border-radius:4px;padding:6px 8px;font:inherit}
+
+.wcols{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}.wcol{display:flex;flex-direction:column;gap:2px;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.wcol.eq{border-color:#5f5}.wcol .wl{text-align:center;font-size:12px;color:var(--dim)}
