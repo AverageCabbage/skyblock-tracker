@@ -310,7 +310,7 @@ function cataTip(name, xp) {
 }
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
-    ['overview', 'Overview', 'item/diamond_sword'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
+    ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
     ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
@@ -410,7 +410,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     content.innerHTML = html;
@@ -2020,6 +2020,71 @@ function playerStatusInner(s) {
     return h;
 }
 function playerStatusHtml(s) { setTimeout(() => plLoad(s), 0); return '<section><h3>' + tabIcon('item/name_tag') + 'Player status</h3><div id="plstatus">' + playerStatusInner(s) + '</div></section>'; }
+
+// ---- Dailies tab. Every daily in one place with a clear DONE / NOT DONE. AUTO rows are read from the profile (field names in each hover); MANUAL rows are things the API does not expose, so you tick them yourself (saved in this browser, cleared automatically at the next reset). Task list and reset rules: community wiki "Tutorial: Periodic Tasks" (hypixelskyblock.minecraft.wiki/w/Tutorial:Periodic_Tasks), Fetchur: same wiki + skykings.net/tools/fetchur.
+// Reset time: the wiki and skykings say Hypixel server time = US Eastern midnight (4 or 5 AM UTC). The profile counters carry a day number (days since 1970); which timezone that number uses is NOT documented, so a counter is trusted only when its day equals today's day in Eastern time, otherwise it counts as 0 today.
+const ET = 'America/New_York';
+function etParts(ms) { const f = new Intl.DateTimeFormat('en-US', { timeZone: ET, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }); const o = {}; for (const x of f.formatToParts(new Date(ms))) o[x.type] = +x.value; return o; }
+function etInfo(ms) { const o = etParts(ms); const day = Math.round(Date.UTC(o.year, o.month - 1, o.day) / 864e5); const sec = o.hour * 3600 + o.minute * 60 + o.second; return { dom: o.day, month: o.month, year: o.year, day, key: o.year + '-' + o.month + '-' + o.day, nextReset: ms + (86400 - sec) * 1000 - (ms % 1000) }; }
+const FETCHUR = [['yellow and see through', '20 Yellow Stained Glass', 'block/yellow_stained_glass'], ['circular and sometimes moves', '1 Compass', 'item/compass_00'], ['expensive minerals', '20 Mithril', 'item/prismarine_crystals'], ['useful during celebrations', '1 Firework Rocket', 'item/firework_rocket'], ['hot and gives energy', '1 Cheap, Decent or Black Coffee', 'item/potion'], ['tall and can be opened', '1 Iron Door or Wood Door', 'item/iron_door'], ['brown and fluffy', '3 Rabbit\'s Foot', 'item/rabbit_foot'], ['explosive but more than usual', '1 Superboom TNT', 'block/tnt_side'], ['wearable and grows', '1 Pumpkin', 'block/carved_pumpkin'], ['shiny and makes sparks', '1 Flint and Steel', 'item/flint_and_steel'], ['green and some dudes trade stuff for it', '50 Emerald', 'item/emerald'], ['red and soft', '50 Red Wool', 'block/red_wool']];
+const dyLoad = () => { try { return JSON.parse(localStorage.getItem('dy_manual')) || {}; } catch { return {}; } };
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-dy]'); if (!b || !STATE) return; const k = etInfo(Date.now()).key; const m = dyLoad(); const cur = m[k] || {}; if (cur[b.dataset.dy]) delete cur[b.dataset.dy]; else cur[b.dataset.dy] = 1; const out = {}; out[k] = cur; lsSet('dy_manual', out); render(); });
+function dyRows(s) {
+    const now = Date.now(), E = etInfo(now); const me = s.me; const man = dyLoad()[E.key] || {};
+    const cnt = (v, stamp) => { if (v == null) return { n: 0, note: 'no counter in API' }; if (stamp === E.day) return { n: v, note: 'day stamp ' + stamp + ' = today' }; const u = Math.floor(now / 864e5); return { n: 0, note: 'stamp ' + stamp + ' is not today (' + E.day + ' in Eastern time), so 0 today' + (stamp === u && u !== E.day ? '; matches the UTC day, timezone of the stamp is uncertain' : '') }; };
+    const R = []; const add = (r) => R.push(r);
+    // Combat
+    const dr = me.dungeons?.daily_runs; const d1 = cnt(dr?.completed_runs_count, dr?.current_day_stamp);
+    add({ g: 'Combat', id: 'dung', name: 'Dungeon runs with +40% Catacombs XP', icon: 'item/netherite_sword', auto: true, done: d1.n >= 5, prog: Math.min(d1.n, 5) + ' / 5 runs', src: 'dungeons.daily_runs.completed_runs_count (' + d1.note + '). The 5-run, +40% rule is from the wiki (first 5 completions each day, failed runs excluded).' });
+    add({ g: 'Combat', id: 'kuudra', name: 'Kuudra (1 run per tier for daily reputation)', icon: 'item/magma_cream', auto: false, src: 'Not in the API. Wiki: 1 per tier, +10/20/30/40/50 reputation for Basic to Infernal.' });
+    add({ g: 'Combat', id: 'fac', name: 'Faction quests (5)', icon: 'item/map', auto: false, src: 'Not in the API. Wiki: 5 daily, +30 to 125 reputation each.' });
+    const mb = me.nether_island_player_data?.quests?.miniboss_daily || {};
+    add({ g: 'Combat', id: 'mini', name: 'Crimson Isle minibosses (Ashfang, Barbarian Duke X, Bladesoul, Magma Boss, Mage Outlaw)', icon: 'item/blaze_rod', auto: false, prog: 'API flag set for: ' + (Object.keys(mb).filter((k) => mb[k]).join(', ') || 'none'), src: 'Not trusted: quests.miniboss_daily has flags, but how they reset is not documented, so they are shown for reference only. Wiki: +20 reputation each, once a day.' });
+    add({ g: 'Combat', id: 'pearls', name: 'Heavy Pearls (5)', icon: 'item/ender_pearl', auto: false, src: 'Not in the API. Wiki: 5 per day.' });
+    // Mining
+    const mc = me.mining_core || {}; const m1 = cnt(mc.daily_ores_mined_mithril_ore, mc.daily_ores_mined_day_mithril_ore), m2 = cnt(mc.daily_ores_mined_gemstone, mc.daily_ores_mined_day_gemstone), m3 = cnt(mc.daily_ores_mined_glacite, mc.daily_ores_mined_day_glacite), mt = cnt(mc.daily_ores_mined, mc.daily_ores_mined_day);
+    add({ g: 'Mining', id: 'pmith', name: 'Daily Powder: Mithril', icon: 'item/prismarine_crystals', auto: true, done: m1.n > 0, prog: m1.n.toLocaleString() + ' mined today', src: 'mining_core.daily_ores_mined_mithril_ore (' + m1.note + '). Done = at least one counted. The wiki task is "once per powder type"; matching this counter to it is my inference.' });
+    add({ g: 'Mining', id: 'pgem', name: 'Daily Powder: Gemstone', icon: 'item/amethyst_shard', auto: true, done: m2.n > 0, prog: m2.n.toLocaleString() + ' mined today', src: 'mining_core.daily_ores_mined_gemstone (' + m2.note + '). Same inference as above.' });
+    add({ g: 'Mining', id: 'pgla', name: 'Daily Powder: Glacite', icon: 'item/snowball', auto: true, done: m3.n > 0, prog: m3.n.toLocaleString() + ' mined today', src: 'mining_core.daily_ores_mined_glacite (' + m3.note + '). Same inference as above.' });
+    add({ g: 'Mining', id: 'front', name: 'Front Loaded (first 2,500 gemstones)', icon: 'item/diamond', auto: true, done: m2.n >= 2500, prog: Math.min(m2.n, 2500).toLocaleString() + ' / 2,500', src: 'Counter mining_core.daily_ores_mined_gemstone (' + m2.note + '). The 2,500 target is from the wiki; that this counter is the one it uses is my inference.' });
+    add({ g: 'Mining', id: 'grind', name: 'Daily Grind (Dwarven Mines, Crystal Hollows, Glacite zones, once each)', icon: 'item/diamond_pickaxe', auto: false, prog: mt.n.toLocaleString() + ' ores counted today (all zones)', src: 'The API only has one total counter, not per zone, so tick it yourself. (' + mt.note + ')' });
+    add({ g: 'Mining', id: 'comm', name: 'Commission bonuses (4)', icon: 'item/emerald', auto: false, src: 'Not in the API (commissions are not exposed). Wiki: 4 per day, +900 HotM XP each.' });
+    add({ g: 'Mining', id: 'puz', name: 'The Puzzler (24h cooldown, +2,500 Mithril Powder)', icon: 'item/book', auto: false, src: 'Not in the API. Wiki: a 24-hour cooldown, not a fixed-time reset.' });
+    add({ g: 'Mining', id: 'fossil', name: 'Fossil Muncher (+25,000 Glacite Powder, 100 Fossil Essence)', icon: 'item/bone', auto: false, src: 'Not in the API. Wiki: once per day.' });
+    // Fetchur
+    const fi = (E.dom - 1) % 12, ti = E.dom % 12; const f = FETCHUR[fi];
+    add({ g: 'Mining', id: 'fetch', name: "Fetchur: " + f[1], icon: f[2], auto: false, prog: '"' + f[0] + '". Tomorrow (day-of-month rule): ' + FETCHUR[ti][1] + (E.dom >= 28 ? ' (month end: the cycle restarts on the 1st with Yellow Stained Glass)' : ''), src: 'Completion is not in the API. Item: 12-item cycle by day of the month, restarting each month with Yellow Stained Glass (wiki + skykings.net/tools/fetchur, both state it; I have not confirmed today in-game). Reward 20,000 coins + 2,500 Mithril Powder. Day is Eastern time.' });
+    // Foraging
+    const fc = me.foraging_core || {}; const g1 = cnt(fc.daily_gifts, fc.daily_trees_cut_day); const lg = fc.daily_log_cut_day === E.day ? (fc.daily_log_cut || []) : [];
+    add({ g: 'Foraging', id: 'free', name: 'Free Trial (1 Tree Gift)', icon: 'block/oak_sapling', auto: true, done: g1.n >= 1, prog: g1.n + ' gift(s) today', src: 'foraging_core.daily_gifts (' + g1.note + '). Which day stamp belongs to the gift counter is my inference (daily_trees_cut_day).' });
+    add({ g: 'Foraging', id: 'g250', name: '250 Tree Gifts', icon: 'block/oak_sapling', auto: true, done: g1.n >= 250, prog: g1.n + ' / 250', src: 'foraging_core.daily_gifts (' + g1.note + '). Same inference.' });
+    add({ g: 'Foraging', id: 'wish', name: 'Daily Wishes (Fig, Mangrove and Helix log, once each)', icon: 'item/stick', auto: true, done: lg.length >= 3, prog: lg.length + ' / 3 log types listed', src: 'foraging_core.daily_log_cut (' + (fc.daily_log_cut_day === E.day ? 'day stamp is today' : 'stamp ' + fc.daily_log_cut_day + ' is not today, so 0') + '). Whether this list is the Daily Wishes tracker is my inference; entries seen: ' + (lg.join(', ') || 'none') + '.' });
+    // Enchanting
+    add({ g: 'Enchanting', id: 'exp', name: 'Experimentation Table (free charge + bit renewals)', icon: 'item/experience_bottle', auto: false, src: 'Not trusted from the API: experimentation has claimed flags and attempt counters but the daily meaning is undocumented. Wiki: free charges reset 24h after the last one is used; Bits charges reset at midnight GMT.' });
+    // Misc
+    add({ g: 'Garden & misc', id: 'rose', name: "Bachelor's Roses (5)", icon: 'block/poppy', auto: false, src: 'Not in the API. Wiki: 5 per day.' });
+    add({ g: 'Garden & misc', id: 'kiara', name: 'Kiara (shard trade)', icon: 'item/prismarine_shard', auto: false, src: 'Not in the API. Wiki: 1 daily trade.' });
+    add({ g: 'Garden & misc', id: 'sanger', name: 'Sanger (shard trade)', icon: 'item/prismarine_shard', auto: false, src: 'Not in the API. Wiki: 1 daily trade.' });
+    for (const r of R) { if (!r.auto) { r.done = !!man[r.id]; r.manual = true; } }
+    return { R, E };
+}
+function tabDaily(s) {
+    const { R, E } = dyRows(s); const now = Date.now();
+    const done = R.filter((r) => r.done).length; const left = E.nextReset - now; const hh = Math.floor(left / 36e5), mm = Math.floor((left % 36e5) / 6e4);
+    let h = '<section><h3>' + tabIcon('item/clock_00') + 'Dailies</h3>';
+    h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Done today</div><div class="v">' + done + ' / ' + R.length + '</div></div><div class="stat"><div class="k">Resets in (US Eastern midnight)</div><div class="v">' + hh + 'h ' + mm + 'm</div></div><div class="stat"><div class="k">Reset at (your time)</div><div class="v">' + esc(new Date(E.nextReset).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div></div></div>';
+    h += '<p class="hint">AUTO rows are read from your profile. MANUAL rows are not in the API, so click the box to mark them (saved in this browser, cleared at the reset). Not every daily resets exactly at midnight (the Puzzler and Experimentation free charges are 24h cooldowns).</p>';
+    const groups = []; for (const r of R) if (!groups.includes(r.g)) groups.push(r.g);
+    for (const g of groups) {
+        h += '<h4 style="margin:14px 0 6px">' + esc(g) + '</h4><div class="dyl">';
+        for (const r of R.filter((x) => x.g === g)) {
+            const pill = r.manual ? '<button class="dypill ' + (r.done ? 'ok' : 'no') + '" data-dy="' + r.id + '">' + (r.done ? '&#10003; DONE' : '&#9744; NOT DONE') + '</button>' : '<span class="dypill ' + (r.done ? 'ok' : 'no') + '">' + (r.done ? '&#10003; DONE' : '&#10007; NOT DONE') + '</span>';
+            h += '<div class="dyrow" data-tip="' + esc('<div style="color:#fa0;font-weight:700">' + esc(r.name) + '</div><div style="color:#aaa;max-width:420px">' + esc(r.src) + '</div>') + '">' + tabIcon(r.icon) + '<div class="dyn"><div>' + esc(r.name) + '</div>' + (r.prog ? '<small>' + esc(r.prog) + '</small>' : '') + '</div><span class="dytag ' + (r.manual ? 'man' : 'auto') + '">' + (r.manual ? 'MANUAL' : 'AUTO') + '</span>' + pill + '</div>';
+        }
+        h += '</div>';
+    }
+    return h + '</section>';
+}
 
 // ---- Reload persistence. The whole viewed state is captured as small JSON: player, profile and tab in the query string, every filter/sort/page/search/selection in the URL hash (#u=...), and the scroll position plus a copy of everything in localStorage ('last_view', 'last_ui'). A bare reload restores from localStorage; a shared link carries the hash.
 const UI_KEYS = ['enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
