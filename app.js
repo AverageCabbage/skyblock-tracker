@@ -797,8 +797,53 @@ function tabPets(s) {
     h += '<div class="bzbar" style="margin:4px 0">' + PET_SORTS.map(([k, n]) => '<button class="tab' + (ST.k === k ? ' on' : '') + '" data-petsort="' + k + '">' + n + (ST.k === k ? (ST.d > 0 ? ' \u25b2' : ' \u25bc') : '') + '</button>').join('') + '</div>';
     h += '<div class="grid wide">' + L.map((x) => { const pd = x.pd, it = JSON.parse(JSON.stringify(x.r.it)); const col = ['7', 'a', '9', '5', '6', 'd', 'b'][x.eff] || 'f'; it.tag.display.Name = '\u00a7' + col + '[Lvl ' + x.lvl + '] ' + x.nm; it.tag.display.Lore = ['\u00a77Rarity: \u00a7' + col + NW_TIERS[x.eff].replace('_', ' '), '\u00a77Level: \u00a7f' + x.lvl, '\u00a77Pet XP: \u00a7f' + num(pd.exp), pd.heldItem ? '\u00a77Held item: \u00a7f' + prettyKey(pd.heldItem.replace(/^PET_ITEM_/, '').toLowerCase()) : '\u00a78No held item', pd.skin ? '\u00a77Skin: \u00a7f' + prettyKey(pd.skin.toLowerCase()) : '', pd.candyUsed ? '\u00a77Pet candy used: \u00a7f' + pd.candyUsed : '', pd.active ? '\u00a7aACTIVE' : '', '', '\u00a77Price estimate: \u00a76' + num(Math.round(x.price)) + ' coins']; return slotHtml(it); }).join('') + '</div>';
     h += tbl(['Pet', 'Rarity', 'Level', 'Pet XP', 'Held item', 'Skin', 'Candy', 'Lvl 1 price', 'Lvl 100 price', 'Price (estimate)'], L.map((x) => { const pd = x.pd, col = ['#aaa', '#5f5', '#55f', '#a0a', '#fa0', '#f5f', '#5ff'][x.eff] || '#fff'; return '<tr><td style="text-align:left;color:' + col + '">' + esc(x.nm) + (pd.active ? ' <span style="color:#5f5" title="Active pet">&#9733;</span>' : '') + '</td><td style="text-align:left;color:' + col + '">' + esc(NW_TIERS[x.eff].replace('_', ' ')) + '</td><td>' + x.lvl + '</td><td>' + num(pd.exp) + '</td><td style="text-align:left">' + esc(x.held || '-') + '</td><td style="text-align:left">' + esc(pd.skin ? prettyKey(pd.skin.toLowerCase()) : '-') + '</td><td>' + (pd.candyUsed || 0) + '</td><td>' + coins(x.l1) + '</td><td>' + coins(x.l100) + '</td><td style="color:#fa0"><b>' + coins(x.price) + '</b></td></tr>'; }).join(''));
+    return h + '</section>' + katHtml(s, L);
+}
+// ---- Kat pet upgrade calculator (Pets tab). Data: katcosts.json, copied from the community wiki page Kat/Costs (coins are for a level 1 pet; each pet level removes 0.3% of the coin cost, per the wiki Kat page; upgrade time is real time and does not depend on level). Material costs are priced at the lowest of Bazaar instant-buy and lowest BIN, like the rest of the site. A pet holding a Tier Boost is rejected by Kat (wiki history, 0.19.3), and some pets (Bingo, Grandma Wolf, Kuudra, Montezuma, Wisp) are upgraded another way, so they are listed without a plan. Flowers: wiki says a Kat Flower skips 1 day and a Kat Bouquet 5 days of the wait; I have not tested in-game how a flower interacts with waits shorter than that, so the flower columns assume each flower removes up to its skip time.
+const KAT = { data: null, err: null, p: null, names: null };
+function katLoad() { if (KAT.data || KAT.err || KAT.p) return; KAT.p = fetch('katcosts.json?v=' + Math.floor(Date.now() / 60000)).then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { KAT.data = d; }).catch((e) => { KAT.err = String(e); }).then(() => { if (STATE?.tab === 'pets') render(); }); }
+const katDur = (sec) => { if (sec == null) return '-'; if (sec < 60) return sec + 's'; if (sec < 3600) return Math.round(sec / 60) + 'm'; if (sec < 86400) return +(sec / 3600).toFixed(1) + 'h'; const d = Math.floor(sec / 86400), h = Math.round((sec % 86400) / 3600); return d + 'd' + (h ? ' ' + h + 'h' : ''); };
+function katItemId(name) { if (!KAT.names) { KAT.names = {}; for (const [id, it] of Object.entries(RES?.items || {})) if (it?.name) { const k = strip(it.name).toLowerCase(); if (!(k in KAT.names)) KAT.names[k] = id; } } return KAT.names[name.toLowerCase()] || null; }
+function katLvl(exp, tierIdx, type) { const maxL = { GOLDEN_DRAGON: 200, JADE_DRAGON: 200, ROSE_DRAGON: 200 }[type] || 100, off = NW_ROFF[NW_TIERS[tierIdx]], pl = NW_PLEVELS.slice(off, off + maxL - 1); let level = 1, tot = 0; for (let i = 0; i < maxL; i++) { tot += pl[i]; if (tot > exp) break; level++; } return Math.min(level, maxL); }
+function katPlan(s, x, target) {
+    const nm = x.pd.type.toLowerCase().split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+    const key = Object.keys(KAT.data.pets).find((k) => k.toLowerCase() === nm.toLowerCase()); const out = { nm, key, steps: [], reason: '' };
+    if (!key) { out.reason = 'not in the wiki Kat table (or upgraded another way)'; return out; }
+    if (x.pd.heldItem === 'PET_ITEM_TIER_BOOST') { out.reason = 'holds a Tier Boost (Kat rejects it)'; return out; }
+    const t0 = NW_TIERS.indexOf(x.pd.tier); const tab = KAT.data.pets[key];
+    for (let i = t0; i < Math.min(target, 5); i++) {
+        const st = tab[i]; if (!st) { if (!out.steps.length) out.reason = 'no further Kat upgrade from ' + NW_TIERS[i].toLowerCase(); else out.capped = NW_TIERS[i]; break; }
+        const lvl = katLvl(x.pd.exp, i, x.pd.type); const coin = Math.round(st[1] * (1 - 0.003 * lvl));
+        let iv = 0, un = 0; for (const [q, n] of st[2]) { const id = katItemId(n); const px = id && q ? unitPx(s, id) : null; if (px == null) un++; else iv += q * px; }
+        out.steps.push({ from: NW_TIERS[i], to: NW_TIERS[i + 1], secs: st[0], base: st[1], coin, lvl, items: st[2], iv, un });
+    }
+    return out;
+}
+function katHtml(s, L) {
+    katLoad(); const K = s.kat = s.kat || { target: 5, fl: 'flower' };
+    let h = '<section><h3>' + tabIcon('item/name_tag') + 'Kat upgrade calculator</h3>';
+    if (KAT.err) return h + '<p class="empty">Could not load katcosts.json: ' + esc(KAT.err) + '</p></section>';
+    if (!KAT.data) return h + '<p class="hint">Loading Kat cost table...</p></section>';
+    const skip = K.fl === 'bouquet' ? 5 * 86400 : K.fl === 'flower' ? 86400 : 0; const fid = K.fl === 'bouquet' ? 'KAT_BOUQUET' : 'KAT_FLOWER'; const fpx = unitPx(s, fid);
+    h += '<div class="bzbar" style="margin:4px 0">Target rarity: <select data-kat="target">' + [1, 2, 3, 4, 5].map((i) => '<option value="' + i + '"' + (+K.target === i ? ' selected' : '') + '>' + NW_TIERS[i] + '</option>').join('') + '</select> Flowers: <select data-kat="fl"><option value="none"' + (K.fl === 'none' ? ' selected' : '') + '>no flowers</option><option value="flower"' + (K.fl === 'flower' ? ' selected' : '') + '>Kat Flower (skips 1 day)</option><option value="bouquet"' + (K.fl === 'bouquet' ? ' selected' : '') + '>Kat Bouquet (skips 5 days)</option></select></div>';
+    h += '<p class="hint">Source: community wiki Kat/Costs (katcosts.json in the site). Coins are shown at each pet\'s own level (0.3% off per level); the level is recomputed from the pet XP after each upgrade because the XP stays the same but the rarity changes. Material value uses the cheapest of Bazaar instant-buy and lowest BIN ' + (fpx != null ? '; ' + (K.fl === 'bouquet' ? 'Kat Bouquet' : 'Kat Flower') + ' lowest BIN ' + coins(fpx) : '') + '. Pets already at or above the target are not listed.</p>';
+    const rows = []; const skipped = [];
+    for (const x of L) { const t0 = NW_TIERS.indexOf(x.pd.tier); if (t0 < 0 || t0 >= +K.target) continue; const pl = katPlan(s, x, +K.target); if (!pl.steps.length) { skipped.push(pl.nm + ' (' + NW_TIERS[t0].toLowerCase() + '): ' + pl.reason); continue; } rows.push({ x, pl }); }
+    if (!rows.length) return h + '<p class="hint">No pets to upgrade to ' + NW_TIERS[+K.target] + '.' + (skipped.length ? ' Skipped: ' + esc(skipped.join('; ')) : '') + '</p></section>';
+    const col = ['#aaa', '#5f5', '#55f', '#a0a', '#fa0', '#f5f', '#5ff'];
+    const body = rows.map(({ x, pl }) => {
+        const secs = pl.steps.reduce((a, b) => a + b.secs, 0), coin = pl.steps.reduce((a, b) => a + b.coin, 0), iv = pl.steps.reduce((a, b) => a + b.iv, 0), un = pl.steps.reduce((a, b) => a + b.un, 0);
+        const nf = skip ? pl.steps.reduce((a, b) => a + Math.ceil(b.secs / skip), 0) : 0; const fc = fpx != null ? nf * fpx : null;
+        const tip = '<div style="color:#fa0;font-weight:700">' + esc(pl.nm) + ' (Lvl ' + x.lvl + ')</div>' + pl.steps.map((st) => '<div style="color:#fff;margin-top:4px">' + st.from.toLowerCase() + ' \u2192 ' + st.to.toLowerCase() + ' at Lvl ' + st.lvl + ': ' + katDur(st.secs) + ', ' + num(st.coin) + ' coins <span style="color:#888">(' + num(st.base) + ' at Lvl 1)</span></div>' + (st.items.length ? '<div style="color:#aaa">' + st.items.map(([q, n]) => (q || '? (qty not on wiki)') + ' ' + esc(n)).join(', ') + '</div>' : '')).join('') + (pl.capped ? '<div style="color:#aaa;margin-top:4px">Kat has no step above ' + pl.capped.toLowerCase() + ' for this pet.</div>' : '');
+        const last = pl.steps[pl.steps.length - 1].to; const c = col[NW_TIERS.indexOf(x.pd.tier)] || '#fff', c2 = col[NW_TIERS.indexOf(last)] || '#fff';
+        return '<tr data-tip="' + esc(tip) + '"><td style="text-align:left;color:' + c + '">' + esc(pl.nm) + '</td><td>' + x.lvl + '</td><td style="text-align:left"><span style="color:' + c + '">' + x.pd.tier.toLowerCase() + '</span> \u2192 <span style="color:' + c2 + '">' + last.toLowerCase() + '</span></td><td>' + katDur(secs) + '</td><td>' + num(coin) + '</td><td>' + (iv ? coins(iv) + (un ? ' <small>+' + un + ' unpriced</small>' : '') : un ? '<small>' + un + ' unpriced</small>' : '-') + '</td><td>' + (skip ? nf + (fc != null ? ' <small>(' + coins(fc) + ')</small>' : '') : '-') + '</td></tr>';
+    }).join('');
+    h += tbl(['Pet', 'Level', 'Upgrade', 'Wait', 'Coins (at your level)', 'Material value', 'Flowers to skip all waits'], body);
+    if (skipped.length) h += '<p class="hint">Not listed: ' + esc(skipped.join('; ')) + '</p>';
     return h + '</section>';
 }
+document.addEventListener('change', (e) => { const t = e.target.closest?.('[data-kat]'); if (!t || !STATE) return; STATE.kat = STATE.kat || { target: 5, fl: 'flower' }; STATE.kat[t.dataset.kat] = t.dataset.kat === 'target' ? +t.value : t.value; render(); });
+
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-petsort]'); if (!b || !STATE) return; const ST = STATE.petSort = STATE.petSort || { k: 'rarity', d: -1 }; const k = b.dataset.petsort; if (ST.k === k) ST.d = -ST.d; else { ST.k = k; ST.d = k === 'name' || k === 'held' ? 1 : -1; } render(); });
 
 
@@ -2087,7 +2132,7 @@ function tabDaily(s) {
 }
 
 // ---- Reload persistence. The whole viewed state is captured as small JSON: player, profile and tab in the query string, every filter/sort/page/search/selection in the URL hash (#u=...), and the scroll position plus a copy of everything in localStorage ('last_view', 'last_ui'). A bare reload restores from localStorage; a shared link carries the hash.
-const UI_KEYS = ['enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
+const UI_KEYS = ['kat', 'enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
 const MK_KEYS = ['mode', 'q', 'tag', 'name', 'f', 'order', 'page', 'range', 'bq', 'bTag', 'bRange'];
 function slim(o, d = 0) { if (o == null || typeof o === 'number' || typeof o === 'boolean') return o; if (typeof o === 'string') return o.length > 300 ? o.slice(0, 300) : o; if (d > 2) return undefined; if (Array.isArray(o)) return o.length > 50 ? undefined : o.map((x) => slim(x, d + 1)).filter((x) => x !== undefined); if (typeof o === 'object') { const r = {}; for (const [k, v] of Object.entries(o)) { const x = slim(v, d + 1); if (x !== undefined) r[k] = x; } return r; } return undefined; }
 function captureUI() {
