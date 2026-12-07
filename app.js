@@ -2358,13 +2358,30 @@ function kuudraInteractions(tn) {
     h += '<table class="floors lt"><thead><tr><th>Interaction</th><th>What it means for this route</th><th>Source</th></tr></thead><tbody>' + rows.map((r) => '<tr><td style="text-align:left">' + esc(r[0]) + '</td><td style="text-align:left;white-space:normal">' + esc(r[1]) + '</td><td style="text-align:left">' + r[2].map((k) => '<a href="' + ROUTE_SRC[k][1] + '" target="_blank" rel="noopener" title="' + esc(ROUTE_SRC[k][0]) + '">' + k + '</a>').join(', ') + '</td></tr>').join('') + '</tbody></table>';
     return h;
 }
+// ---- Generic route: every method gets one. Requirements are checked against the profile (DATA via reqCheck); the readiness line is the app's own HEURISTIC fit model (unverified, flagged as such); the steps are SkyCofl's own text for the method. Only the Kuudra tiers have a hand-built gear checklist on top of this.
+function genericRouteHtml(s, t) {
+    let h = '<p class="hint">This is the standard route every method gets: the method\'s requirements checked against your profile, a readiness read from the app\'s own (unverified) model, and SkyCofl\'s step list. Only the Kuudra tiers have a hand-built gear checklist with sources so far.</p>';
+    h += '<p class="hint">' + esc(t.description || '') + (t.where ? ' Where: ' + esc(t.where) + (t.warp ? ' (' + esc(t.warp) + ')' : '') + '.' : '') + (t.wikiUrl ? ' <a href="' + t.wikiUrl + '" target="_blank" rel="noopener">Wiki</a>' : '') + '</p>';
+    const st = myStats(s);
+    const rq = (t.requirements || []).map((r) => ({ r, ok: reqCheck(r, st) }));
+    if (rq.length) {
+        h += '<h4 style="margin:12px 0 4px">Requirements (DATA)</h4><table class="floors lt"><thead><tr><th style="text-align:left">Requirement</th><th style="text-align:left">Your profile</th></tr></thead><tbody>' + rq.map(({ r, ok }) => { const note = r.kind === 'kuudra_reputation' ? 'Your best faction reputation is ' + num(st.rep) + '.' : r.kind === 'skill_level' && st.skill[r.key] !== undefined ? 'Your ' + r.key + ' level is ' + st.skill[r.key] + '.' : r.kind === 'catacombs_level' ? 'Your catacombs level is ' + st.cata + '.' : r.kind === 'skyblock_level' ? 'Your SkyBlock level is ' + st.sbl + '.' : ''; return '<tr><td style="text-align:left">' + esc(r.label) + (r.hard ? '' : ' <span style="color:#888">(optional)</span>') + '</td><td style="text-align:left;color:' + (ok === true ? '#5f5' : ok === false ? '#f55' : '#fa0') + '">' + (ok === true ? 'Done' : ok === false ? 'Not yet' : 'Cannot check from the API') + (note ? ' <span style="color:#888">' + esc(note) + '</span>' : '') + '</td></tr>'; }).join('') + '</tbody></table>';
+    } else h += '<p class="hint">SkyCofl lists no requirements for this method.</p>';
+    const miss = rq.filter((x) => x.r.hard && x.ok === false), unk = rq.filter((x) => x.r.hard && x.ok === null);
+    const fit = fitFor(s, t, rq, miss, unk);
+    h += '<h4 style="margin:12px 0 4px">Readiness (HEURISTIC)</h4><p class="hint">Verdict: <b style="color:' + { ready: '#5f5', close: '#fa0', not: '#f55', unknown: '#fa0' }[fit.verdict] + '">' + fit.verdict + '</b> (confidence ' + fit.conf + '). This is the app\'s own gear/skill tier model, not a measurement: it compares your gear value and the relevant skill level against the tier the community rate implies. Treat it as a rough read, not a gate.</p><ul style="margin:4px 0 0">' + fit.why.map((w) => '<li class="hint">' + esc(w) + '</li>').join('') + '</ul>';
+    const lv = liveDropValue(s, t);
+    h += '<h4 style="margin:12px 0 4px">Rate</h4><p class="hint">Community average: ' + coins(t.coinsPerHour) + '/h (' + (t.contributors || 0) + ' contributors, ' + (t.communityTrackedHours || 0).toFixed(1) + ' tracked hours). Repriced at live Bazaar sell / lowest BIN: ' + coins(lv.tot) + '/h (' + lv.cov + ' of ' + lv.n + ' drops repriced' + (lv.cov < lv.n ? ', the rest kept SkyCofl\'s own price' : '') + ').</p>';
+    h += '<h4 style="margin:12px 0 4px">SkyCofl\'s steps</h4><ol>' + (t.steps || []).map((x) => '<li>' + esc(x.text) + '</li>').join('') + '</ol>';
+    return h;
+}
 function routeHtml(s) {
     const t = (TASKS || []).find((x) => x.slug === s.route); const close = '<button class="tab" data-route-close="1" style="float:right">&#10005; Close</button>';
     let h = '<div class="routeov" data-route-close="bg"><div class="routebox">' + close;
     if (!t) return h + '<p class="empty">Method not found.</p></div></div>';
     h += '<h3 style="margin-top:0">Route: ' + esc(t.name) + '</h3>';
     const m = /^kuudra-t([1-5])$/.exec(t.slug);
-    if (!m) { h += '<p class="hint">A step-by-step route for this method is not built yet. Kuudra tiers come first; the other methods follow once that format is checked.</p><p class="hint">SkyCofl\'s own steps for it:</p><ol>' + (t.steps || []).map((x) => '<li>' + esc(x.text) + '</li>').join('') + '</ol></div></div>'; return h; }
+    if (!m) return h + genericRouteHtml(s, t) + '</div></div>';
     const tn = +m[1], R = kuudraRoute(s, tn);
     const infoRows = R.filter((r) => r.info && !r.done), todo = R.filter((r) => !r.done && !r.info).sort((a, b) => a.stage - b.stage || (a.cost ?? 0) - (b.cost ?? 0)), done = R.filter((r) => r.done);
     const total = todo.reduce((tt, r) => tt + (r.cost || 0), 0), unpriced = todo.filter((r) => r.cost == null && !['Requirement', 'Magical power', 'Power stone'].includes(r.cat)).length;
