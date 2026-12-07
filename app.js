@@ -1583,7 +1583,7 @@ function fakeItem(id, name) { return { Count: 1, tag: { ExtraAttributes: { id: /
 const PV_Q = new Set(); let pvT = 0; // bazaar/collection ids whose texture needs the NEU repo (Hypixel items.paper placeholder or no entry): fetch once, then re-render
 function productVisual(id) {
     const meta = RES.items[id]; const k = /^ENCHANTMENT_/.test(id) ? 'ENCHANTED_BOOK' : id;
-    if (!(k in NEU_MODEL) && (!meta || meta.material === 'PAPER' || (meta.material === 'SKULL_ITEM' && !meta.skin))) { PV_Q.add(k); clearTimeout(pvT); pvT = setTimeout(async () => { const ids = [...PV_Q]; PV_Q.clear(); await neuModels(ids.map((i) => ({ tag: { ExtraAttributes: { id: i } } })).map((x) => [x])); render(); }, 150); }
+    if (!(k in NEU_MODEL) && (!meta || meta.material === 'PAPER' || (meta.material === 'SKULL_ITEM' && !meta.skin))) { PV_Q.add(k); clearTimeout(pvT); pvT = setTimeout(async () => { const ids = [...PV_Q]; PV_Q.clear(); await neuModels(ids.map((i) => ({ tag: { ExtraAttributes: { id: i } } })).map((x) => [x])); for (const i of ids) if (!(i in NEU_MODEL)) NEU_MODEL[i] = ''; render(); }, 150); } // the trailing mark matters: neuModels skips ids whose material already resolves (e.g. ENCHANTED_BOOK), and without a mark they were re-queued every render, looping a re-render every 150 ms forever
     return visual(fakeItem(id, prettyName(id)));
 }
 
