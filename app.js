@@ -413,10 +413,20 @@ function render() {
     html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
+    // Same-tab re-renders (data refreshes, toggles) keep the user's place: vertical scroll and the horizontal position of any scrollable table wrapper. Without this, every auto-refresh snaps a scrolled table back to the left and kills a mobile scroll gesture.
+    const sameTab = render.tab === s.tab; const hs = {}; let wy = 0;
+    if (sameTab) { wy = window.scrollY; content.querySelectorAll('[data-hscroll]').forEach((el) => { if (el.scrollLeft) hs[el.dataset.hscroll] = el.scrollLeft; }); }
     content.innerHTML = html;
+    if (sameTab) { content.querySelectorAll('[data-hscroll]').forEach((el) => { if (hs[el.dataset.hscroll]) el.scrollLeft = hs[el.dataset.hscroll]; }); if (wy && document.documentElement.scrollHeight > wy + 100) window.scrollTo(0, wy); }
+    render.tab = s.tab;
     if (keep) { const el = document.getElementById(keep.id); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(keep.a, keep.b); } catch (e) { } } }
 }
 let RDT = null; function renderSoon() { clearTimeout(RDT); RDT = setTimeout(render, 200); }
+// Refresh-triggered re-renders (auto-refresh, price updates) must not rebuild the DOM while the user is touching or scrolling: a mid-gesture rebuild cancels the gesture, which read as "the page won't let me scroll". Wait for a quiet moment instead.
+let LAST_ACT = 0;
+['pointerdown', 'touchmove'].forEach((ev) => document.addEventListener(ev, () => { LAST_ACT = Date.now(); }, { passive: true, capture: true }));
+document.addEventListener('scroll', () => { LAST_ACT = Date.now(); }, { passive: true, capture: true });
+function refreshRender() { if (Date.now() - LAST_ACT < 8000) { clearTimeout(refreshRender.t); refreshRender.t = setTimeout(refreshRender, 5000); return; } render(); }
 
 function tabOverview({ me }) {
     let h = '';
@@ -1774,7 +1784,7 @@ async function arRun() {
         const [bz, lb] = await Promise.all([j('https://api.hypixel.net/v2/skyblock/bazaar'), fetch('https://lb.tricked.pro/lowestbins').then((r) => r.ok ? r.json() : Promise.reject(new Error('lb ' + r.status)))]);
         STATE.bazaar = bz; LB = lb; STATE.nw = null; STATE._ownAcc = null;
         if (AR.tick % 3 === 0) await loadPlayer(STATE.ign, STATE.p?.cute_name, true);
-        else if (!['mk', 'ah'].includes(STATE.tab)) { const y = window.scrollY; render(); window.scrollTo(0, y); }
+        else if (!['mk', 'ah'].includes(STATE.tab)) refreshRender();
         AR.last = new Date(); AR.err = 0;
     } catch (e) { AR.err = Math.min(AR.err + 1, 3); }
     AR.busy = false; arPaint(); arSchedule();
@@ -2142,7 +2152,7 @@ function bitsCoflLoad() { // SkyCofl current prices for every Bits Shop item, at
     BITS_LOADING = true;
     const ids = BITS_SHOP.map((x) => x[0]); let i = 0;
     const one = async () => { while (i < ids.length) { const id = ids[i++]; try { const r = await fetch(COFL + '/item/price/' + encodeURIComponent(id) + '/current'); if (!r.ok) throw 0; const d = await r.json(); BITS_C[id] = { sell: d.sell > 0 ? d.sell : null, isAh: !!d.isAh, at: d.updatedAt || null }; } catch { if (!(id in BITS_C)) BITS_C[id] = null; } } };
-    Promise.all([one(), one(), one(), one()]).then(() => { BITS_T = Date.now(); BITS_LOADING = false; if (STATE && STATE.tab === 'bits') render(); });
+    Promise.all([one(), one(), one(), one()]).then(() => { BITS_T = Date.now(); BITS_LOADING = false; if (STATE && STATE.tab === 'bits') refreshRender(); });
 }
 function tabBits(s) {
     bitsCoflLoad();
@@ -2159,9 +2169,9 @@ function tabBits(s) {
     let h = '<section><h3>' + tabIcon('item/cookie') + 'Bits Shop deals</h3>';
     h += '<p class="hint"><b>How to read this.</b> Coins per bit = what the item sells for divided by its bit cost, best first. Prices come from SkyCofl for every item and refresh at most every 2 minutes while this tab is open' + (BITS_T ? ' (last refreshed ' + new Date(BITS_T).toLocaleTimeString() + ')' : ' (loading...)') + '. Bazaar items use the instant-sell price. Auction House items use the lowest BIN, which is a floor on a listing that may not sell at all, so thin items (Dyes, Hologram and similar) are less reliable than Bazaar rows. No tax or fees are subtracted. <b>Unverified:</b> bit costs come from the community wiki table (hypixelskyblock.minecraft.wiki/w/Bits_Shop), because the Hypixel API has no Bits Shop data. Check a cost in game before buying. The Inferno Fuel Block quantity per purchase (1 vs a stack) is also not confirmed. This tab has no purchase limits or stock data.</p>';
     h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Best coins per bit</div><div class="v">' + (ok[0] ? num(Math.round(ok[0].cpb)) : '-') + '</div></div><div class="stat"><div class="k">Median coins per bit</div><div class="v">' + (ok.length ? num(Math.round(ok[Math.floor(ok.length / 2)].cpb)) : '-') + '</div></div></div>';
-    h += '<table class="bztable"><tr><th>#</th><th>Item</th><th>Bits</th><th>Coins per bit</th><th>Value</th><th>Price source</th><th>Bazaar weekly sells</th></tr>';
+    h += '<div class="hscroll" data-hscroll="bits"><table class="bztable"><tr><th>#</th><th>Item</th><th>Bits</th><th>Coins per bit</th><th>Value</th><th>Price source</th><th>Bazaar weekly sells</th></tr>';
     ok.forEach((r, i) => { h += '<tr data-bzp="' + (r.src === 'bz' ? r.id : '') + '"><td>' + (i + 1) + '</td><td><span class="bzico">' + productVisual(r.id) + '</span>' + esc(prettyName(r.id)) + '</td><td>' + num(r.bits) + '</td><td style="color:' + (i < 3 ? '#5f5' : '#fff') + '"><b>' + num(Math.round(r.cpb)) + '</b></td><td>' + bzPrice(r.p) + '</td><td>' + esc(r.psrc) + '</td><td>' + (r.vol == null ? '-' : num(r.vol)) + '</td></tr>'; });
-    h += '</table>';
+    h += '</table></div>';
     const miss = none.map((r) => [prettyName(r.id), r.bits, 'No price found right now (neither SkyCofl nor the fallback sources have one)']).concat(BITS_NOPRICE);
     h += '<h4>Not ranked</h4><ul class="hint">' + miss.map((m) => '<li><b>' + esc(m[0]) + '</b> (' + num(m[1]) + ' bits): ' + esc(m[2]) + '</li>').join('') + '</ul>';
     return h + '</section>';

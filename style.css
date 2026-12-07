@@ -124,6 +124,9 @@ tr.maxed td{background:rgba(255,215,80,.10)}
 .gl{display:inline-flex;align-items:center;justify-content:center;animation:glint 2.4s ease-in-out infinite}
 @keyframes glint{0%,100%{filter:drop-shadow(0 0 1px #a4f) brightness(1)}50%{filter:drop-shadow(0 0 4px #e6f) brightness(1.35) saturate(1.3)}}
 .bzico{display:inline-flex;width:24px;height:24px;vertical-align:middle;margin-right:8px;align-items:center;justify-content:center}.bzico img,.bzico .skull{width:24px;height:24px;image-rendering:pixelated}
+/* horizontal scroll wrapper: the div scrolls, not the table (display:block tables are flaky scrollers on mobile); beats the mobile table.bztable{display:block} rule on specificity */
+.hscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+.hscroll>table.bztable{display:table;width:max-content;min-width:100%}
 
 .ahgrid{grid-template-columns:repeat(6,minmax(150px,1fr));gap:4px}
 @media (max-width:700px){
