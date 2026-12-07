@@ -1951,8 +1951,75 @@ function tabMisc(s) {
         const val = have ? Math.round(v).toLocaleString() + (left > 0 ? ' <small>(' + left.toLocaleString() + ' to next pet)</small>' : ' <small>(target reached)</small>') : '-';
         h += stat(label, val, tt(label, ['player_stats.pets.milestone.' + k, have ? 'Exact: ' + v.toLocaleString() : 'Not in API data for this profile', 'Next-pet target ' + next.toLocaleString() + ' is implied by the SkyHelper bot output, not read from a source file.']), ic);
     }
-    return h + '</div></section>';
+    h += '</div></section>';
+    return h + cakeBagHtml(s) + playerStatusHtml(s);
 }
+// ---- New Year Cake Bag (Miscellaneous). Source: the bag item in the accessory bag (or any container); its new_year_cake_bag_data holds the cakes, each with ExtraAttributes.new_years_cake = the SkyBlock year. The lore says each unique cake in the bag gives +1 Health. The current SkyBlock year is computed from the calendar epoch (year 1 started 2019-06-11 17:55 UTC, 1 SkyBlock year = 372 days x 20 real minutes); this matches the year on his own cake (525, timestamp inside year 525).
+const SB_EPOCH = 1560275700000, SB_YEAR_MS = 372 * 1200 * 1000;
+const sbYear = (ms) => Math.floor((ms - SB_EPOCH) / SB_YEAR_MS) + 1;
+function cakeBagHtml(s) {
+    const lists = [s.armor, s.equip, s.main, s.ender, s.talis, s.potion, s.quiver, s.vault, s.fbag, ...(s.bps || []).map((b) => b.items)];
+    const bags = []; for (const l of lists) for (const it of (l || [])) if (it?.tag?.ExtraAttributes?.id === 'NEW_YEAR_CAKE_BAG') bags.push(it);
+    let h = '<section><h3>' + tabIcon('item/cake') + 'New Year Cake Bag</h3>';
+    if (!bags.length) return h + '<p class="hint">No New Year Cake Bag found in this profile (checked inventory, ender chest, accessory bag, backpacks, vault, fishing bag).</p></section>';
+    const bag = bags[0]; const years = [...new Set(bag.tag.ExtraAttributes.new_year_cake_bag_years || [])].sort((a, b) => a - b);
+    const cur = sbYear(Date.now());
+    const loreBonus = (bag.tag?.display?.Lore || []).map((l) => /Current Bonus: .*?\+(\d+)/.exec(strip(l))).find(Boolean);
+    h += '<div class="statgrid" style="display:flex;flex-wrap:wrap;gap:12px;align-items:stretch">';
+    h += '<div class="slot has" style="display:inline-block;vertical-align:top;width:56px;height:56px" data-r="' + (() => { const id = ++regN; REG.set(id, bag); return id; })() + '">' + visual(bag) + '</div>';
+    h += '<div class="stat"><div class="k">Unique cakes in the bag</div><div class="v">' + years.length + ' <small>= +' + years.length + ' Health</small></div></div>';
+    h += '<div class="stat"><div class="k">Current SkyBlock year (computed)</div><div class="v">Year ' + cur + '</div></div>';
+    h += '</div>';
+    h += '<div style="margin:8px 0">' + (years.length ? years.map((y) => '<span class="chip" data-tip="' + esc('<div style="color:#f55;font-weight:700">New Year Cake (Year ' + y + ')</div><div style="color:#aaa">new_years_cake = ' + y + '</div>') + '">' + tabIcon('item/cake') + 'Year ' + y + '</span>').join(' ') : '<span class="hint">The bag is empty.</span>') + '</div>';
+    const notes = ['Data: item NEW_YEAR_CAKE_BAG, field new_year_cake_bag_data (read from the profile). Each unique year is +1 Health per the item lore.'];
+    if (loreBonus && +loreBonus[1] !== years.length) notes.push('Warning: the item lore says +' + loreBonus[1] + ' Health but the decoded bag has ' + years.length + ' unique years; the lore text is stale or the decode is incomplete.');
+    if (bags.length > 1) notes.push(bags.length + ' bags found; showing the first.');
+    notes.push('Current year is computed from the SkyBlock calendar epoch (not read from the API). Which past years exist as cakes is not checked here.');
+    return h + '<p class="hint">' + notes.map(esc).join(' ') + '</p></section>';
+}
+// ---- Player status (Miscellaneous). Hypixel /v2/player (needs the API key) gives firstLogin, lastLogin, lastLogout, rank, karma, achievementPoints and network XP; /v2/status gives online or not. The API honours the player's own privacy settings: login times or online state can be missing or false even when the player is online. The profile gives first_join of this SkyBlock profile.
+const NET_LVL = (xp) => 1 + (-3.5) + Math.sqrt(12.25 + 0.0008 * xp);
+const PL = { for: null, state: 'idle', pl: null, st: null, err: '' };
+function plLoad(s) {
+    if (PL.for === s.uuid && PL.state !== 'idle') return; PL.for = s.uuid; PL.state = 'loading'; PL.pl = PL.st = null; PL.err = '';
+    const key = getKey(); if (!key) { PL.state = 'nokey'; return; }
+    Promise.all([j('https://api.hypixel.net/v2/player?uuid=' + s.uuid, key).catch((e) => ({ _err: String(e.message || e) })), j('https://api.hypixel.net/v2/status?uuid=' + s.uuid, key).catch((e) => ({ _err: String(e.message || e) }))]).then(([pl, st]) => {
+        if (PL.for !== s.uuid) return; PL.pl = pl._err ? null : pl.player; PL.st = st._err ? null : st.session; PL.err = [pl._err && 'player: ' + pl._err, st._err && 'status: ' + st._err].filter(Boolean).join('; '); PL.state = 'done';
+        const el = document.getElementById('plstatus'); if (el && STATE === s) el.innerHTML = playerStatusInner(s);
+    });
+}
+const agoTxt = (ms) => { const d = Date.now() - ms; if (d < 0) return 'in the future?'; const m = Math.round(d / 60000); if (m < 60) return m + ' min ago'; const h = m / 60; if (h < 48) return h.toFixed(1) + ' h ago'; const dd = Math.floor(h / 24); return dd < 730 ? dd + ' days ago' : (dd / 365.25).toFixed(1) + ' years ago'; };
+const dtTxt = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+function playerStatusInner(s) {
+    const stat = (k, v, tip) => '<div class="stat"' + (tip ? ' data-tip="' + esc('<div style="color:#aaa">' + tip + '</div>') + '"' : '') + '><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div></div>';
+    const t = (ms, why) => ms ? esc(dtTxt(ms)) + ' <small>(' + agoTxt(ms) + ')</small>' : '<span class="hint">not in API' + (why ? ' (' + why + ')' : '') + '</span>';
+    let h = '<div class="statgrid">';
+    const pj = s.me.profile?.first_join; const pr = s.p.members ? Object.keys(s.p.members).length : 0;
+    if (PL.state === 'nokey') h += '<p class="hint" style="grid-column:1/-1">Login times and online state need your Hypixel API key (the API Key button). Profile-level facts below do not.</p>';
+    if (PL.state === 'loading') h += '<p class="hint" style="grid-column:1/-1">Loading player data...</p>';
+    const pl = PL.pl, st = PL.st;
+    if (pl) {
+        h += stat('First login (Hypixel)', t(pl.firstLogin), 'player.firstLogin');
+        h += stat('Last login', t(pl.lastLogin), 'player.lastLogin. Hidden if the player turned off the API online-status setting.');
+        h += stat('Last logout', t(pl.lastLogout), 'player.lastLogout. Same privacy setting as above.');
+        const rank = pl.rank && pl.rank !== 'NORMAL' ? pl.rank : pl.monthlyPackageRank === 'SUPERSTAR' ? 'MVP++' : (pl.newPackageRank || pl.packageRank || 'none').replace('_PLUS', '+');
+        h += stat('Hypixel rank', esc(rank), 'player.rank / monthlyPackageRank / newPackageRank');
+        if (pl.networkExp != null) h += stat('Network level (computed)', NET_LVL(pl.networkExp).toFixed(2), 'From player.networkExp = ' + Math.round(pl.networkExp).toLocaleString() + ' with the community level formula (not read from the API).');
+        if (pl.karma != null) h += stat('Karma', Math.round(pl.karma).toLocaleString(), 'player.karma');
+        if (pl.achievementPoints != null) h += stat('Achievement points', Math.round(pl.achievementPoints).toLocaleString(), 'player.achievementPoints');
+    }
+    if (st) h += stat('Online right now', st.online ? '<span style="color:#5f5">Yes</span>' + (st.gameType ? ' <small>' + esc(st.gameType + (st.mode ? ' / ' + st.mode : '')) + '</small>' : '') : 'No <small>(or hidden)</small>', 'status.session.online. Reads "No" when the player is offline OR has the online-status API setting off.');
+    h += stat('This profile created (first join)', t(pj), 'member.profile.first_join');
+    h += stat('Profile', esc(s.p.cute_name || '') + ' <small>(' + pr + ' member' + (pr === 1 ? '' : 's') + ')</small>', 'profile.cute_name, members');
+    h += stat('SkyBlock level', s.me.leveling?.experience != null ? (s.me.leveling.experience / 100).toFixed(2) : '-', 'leveling.experience / 100');
+    h += stat('Booster cookie', s.me.profile?.cookie_buff_active ? '<span style="color:#5f5">Active</span>' : 'Not active', 'member.profile.cookie_buff_active');
+    h += stat('Purse', Math.round(s.me.currencies?.coin_purse || 0).toLocaleString() + ' <small>coins</small>', 'member.currencies.coin_purse');
+    h += stat('Deaths', (s.me.player_data?.death_count ?? '-').toLocaleString?.() ?? '-', 'member.player_data.death_count');
+    h += '</div>';
+    if (PL.err) h += '<p class="hint">Not loaded: ' + esc(PL.err) + '</p>';
+    return h;
+}
+function playerStatusHtml(s) { setTimeout(() => plLoad(s), 0); return '<section><h3>' + tabIcon('item/name_tag') + 'Player status</h3><div id="plstatus">' + playerStatusInner(s) + '</div></section>'; }
 
 // ---- Reload persistence. The whole viewed state is captured as small JSON: player, profile and tab in the query string, every filter/sort/page/search/selection in the URL hash (#u=...), and the scroll position plus a copy of everything in localStorage ('last_view', 'last_ui'). A bare reload restores from localStorage; a shared link carries the hash.
 const UI_KEYS = ['enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
