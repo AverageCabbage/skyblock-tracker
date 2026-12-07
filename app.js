@@ -429,7 +429,16 @@ function tabOverview({ me }) {
         const tip = def ? progressTip(def.name + ' ' + lvlStr(r), xp, totals, def.maxLevel, r, def.levels[r.lvl]?.unlocks) : '';
         h += '<div class="stat' + (r.max ? ' maxed' : '') + '" data-tip="' + esc(tip + (r.max ? '<div style="color:#fd5;margin-top:4px">Maxed at the current cap (' + def.maxLevel + ').' + CAP_NOTE[k] + '</div>' : '')) + '"><div class="k">' + icon(k) + k + '</div><div class="v">' + lvlStr(r) + '</div></div>';
     }
-    h += '</div><p class="hint">Hover a skill for progress to the next level. Levels use Hypixel\'s live skill tables (max level per skill as the API reports it; bonus levels from skill upgrades, if any, are not included).</p></section>';
+    h += '</div><p class="hint">Hover a skill for progress to the next level. Levels use Hypixel\'s live skill tables (max level per skill as the API reports it; bonus levels from skill upgrades, if any, are not included).</p>';
+    const gapRows = [];
+    for (const k of SKILL_NAMES) {
+        const def = RES.skills[k.toUpperCase()]; if (!def) continue;
+        const xp = exp['SKILL_' + k.toUpperCase()] || 0;
+        const r = levelFrom(xp, def.levels.map((l) => l.totalExpRequired), def.maxLevel);
+        gapRows.push({ k, r, gap: r.max ? Infinity : def.levels[r.lvl].totalExpRequired - xp, unl: r.max ? [] : (def.levels[r.lvl]?.unlocks || []) });
+    }
+    gapRows.sort((a, b) => a.gap - b.gap);
+    h += '<div class="tblwrap"><table class="floors lt"><thead><tr><th style="text-align:left">Closest level-ups</th><th>Level</th><th>XP to next</th><th style="text-align:left">Rewards at the next level</th></tr></thead><tbody>' + gapRows.map((g) => '<tr><td style="text-align:left">' + icon(g.k) + prettyKey(g.k) + '</td><td>' + lvlStr(g.r) + (g.r.max ? ' \u2605' : '') + '</td><td>' + (g.r.max ? '<span style="color:var(--dim)">maxed</span>' : num(g.gap)) + '</td><td style="text-align:left;white-space:normal">' + (g.unl.length ? g.unl.map((u) => esc(strip(u))).join('<br>') : '<span style="color:var(--dim)">-</span>') + '</td></tr>').join('') + '</tbody></table></div><p class="hint">Sorted by XP left to the next level, so the top rows are the cheapest level-ups. Levels and rewards are Hypixel\'s own skill tables from the public API (resources/skyblock/skills), the same data behind the hover tips.</p></section>';
     const bosses = me.slayer?.slayer_bosses || {};
     h += '<section><h3>' + icon('Slayers') + 'Slayers</h3><div class="tblwrap"><table class="floors lt slayt"><thead><tr><th style="text-align:left">Boss</th><th>Lvl</th><th>XP</th><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>T5</th><th>Total kills</th></tr></thead><tbody>';
     const slT = [0, 0, 0, 0, 0];
