@@ -2123,7 +2123,7 @@ function dyRows(s) {
     return { R, E };
 }
 // ---- Bits Shop deals ----
-// Costs: community wiki hypixelskyblock.minecraft.wiki/w/Bits_Shop (fetched 2026-12-06; the Hypixel API has no Bits Shop data, so these are NOT read from the game). Prices: Bazaar instant sell (Hypixel API) or lowest BIN (lb.tricked.pro).
+// Costs: community wiki hypixelskyblock.minecraft.wiki/w/Bits_Shop (fetched 2026-12-06; the Hypixel API has no Bits Shop data, so these are NOT read from the game). Prices: SkyCofl /item/price/{tag}/current (bazaar instant sell for bazaar items, lowest BIN for AH items), refreshed at most every 2 minutes while this tab renders; fallbacks are the Hypixel bazaar API and lb.tricked.pro.
 const BITS_SHOP = [
     ['KISMET_FEATHER', 1350, 'bz'], ['MATRIARCH_PARFUM', 1200, 'ah'], ['HOLOGRAM', 2000, 'ah'], ['DITTO_BLOB', 600, 'ah'], ['BUILDERS_WAND', 12000, 'ah'], ['BLOCK_ZAPPER', 5000, 'ah'], ['BITS_TALISMAN', 15000, 'ah'], ['PORTALIZER', 4800, 'ah'], ['AUTOPET_RULES_2', 21000, 'ah'],
     ['INFERNO_FUEL_BLOCK', 75, 'bz'], ['SHARD_BITBUG', 5000, 'bz'], ['ACCESSORY_ENRICHMENT', 5000, 'ah'], ['KAT_FLOWER', 500, 'ah'], ['KAT_BOUQUET', 2500, 'ah'], ['HEAT_CORE', 3000, 'ah'], ['HYPER_CATALYST_UPGRADE', 300, 'ah'], ['ULTIMATE_CARROT_CANDY_UPGRADE', 8000, 'ah'],
@@ -2132,21 +2132,33 @@ const BITS_SHOP = [
     ['ENCHANTMENT_EXPERTISE_1', 4000, 'bz'], ['ENCHANTMENT_COMPACT_1', 4000, 'bz'], ['ENCHANTMENT_CULTIVATING_1', 4000, 'bz'], ['ENCHANTMENT_ABSORB_1', 4000, 'bz'], ['ENCHANTMENT_CHAMPION_1', 4000, 'bz'], ['ENCHANTMENT_HECATOMB_1', 6000, 'bz'], ['ENCHANTMENT_TOXOPHILITE_1', 4000, 'bz'],
 ];
 const BITS_NOPRICE = [['God Potion', 1500, 'Two item ids (GOD_POTION and GOD_POTION_2) show very different lowest BINs, so I cannot tell which one is the shop item'], ['Dungeon / Rune / Flower / Dwarven / Crystal Hollows Sack', 14000, 'Cannot be traded, so there is no market price'], ['Abicases (Sumsung, Rezar, Blue variants)', 15000, 'All Abicase variants share one item id with different models, so lowest BIN cannot tell them apart']];
+const BITS_C = {}; let BITS_T = 0, BITS_LOADING = false;
+function bitsCoflLoad() { // SkyCofl current prices for every Bits Shop item, at most one refresh per 2 minutes
+    if (BITS_LOADING || Date.now() - BITS_T < 120000) return;
+    BITS_LOADING = true;
+    const ids = BITS_SHOP.map((x) => x[0]); let i = 0;
+    const one = async () => { while (i < ids.length) { const id = ids[i++]; try { const r = await fetch(COFL + '/item/price/' + encodeURIComponent(id) + '/current'); if (!r.ok) throw 0; const d = await r.json(); BITS_C[id] = { sell: d.sell > 0 ? d.sell : null, isAh: !!d.isAh, at: d.updatedAt || null }; } catch { if (!(id in BITS_C)) BITS_C[id] = null; } } };
+    Promise.all([one(), one(), one(), one()]).then(() => { BITS_T = Date.now(); BITS_LOADING = false; if (STATE && STATE.tab === 'bits') render(); });
+}
 function tabBits(s) {
-    if (!LB) { lbP.then(() => { if (STATE && STATE.tab === 'bits') render(); }); return '<section><h3>Bits Shop deals</h3><p class="hint">Loading lowest BIN prices...</p></section>'; }
+    bitsCoflLoad();
     const rows = BITS_SHOP.map(([id, bits, src]) => {
-        let p = null, vol = null;
-        if (src === 'bz') { const q = s.bazaar.products[id]?.quick_status; if (q && q.sellPrice > 0) { p = q.sellPrice; vol = q.sellMovingWeek; } } else if (LB[id] > 0) p = LB[id];
-        return { id, bits, src, p, vol, cpb: p == null ? null : p / bits };
+        let p = null, vol = null, psrc = '';
+        const c = BITS_C[id];
+        if (c && c.sell) { p = c.sell; psrc = c.isAh ? 'SkyCofl lowest BIN' : 'SkyCofl bazaar sell'; }
+        if (p == null && src === 'bz') { const q = s.bazaar.products[id]?.quick_status; if (q && q.sellPrice > 0) { p = q.sellPrice; vol = q.sellMovingWeek; psrc = 'Hypixel bazaar sell (fallback)'; } }
+        if (p == null && src === 'ah' && LB && LB[id] > 0) { p = LB[id]; psrc = 'lb.tricked.pro lowest BIN (fallback)'; }
+        if (src === 'bz' && vol == null) { const q = s.bazaar.products[id]?.quick_status; if (q) vol = q.sellMovingWeek; }
+        return { id, bits, src, p, vol, psrc, cpb: p == null ? null : p / bits };
     });
     const ok = rows.filter((r) => r.cpb != null).sort((a, b) => b.cpb - a.cpb), none = rows.filter((r) => r.cpb == null);
     let h = '<section><h3>' + tabIcon('item/cookie') + 'Bits Shop deals</h3>';
-    h += '<p class="hint"><b>How to read this.</b> Coins per bit = what the item sells for divided by its bit cost, best first. Bazaar items use the instant-sell price. Auction House items use the lowest BIN, which is a floor on a listing that may not sell at all, so thin items (Dyes, Hologram and similar) are less reliable than Bazaar rows. No tax or fees are subtracted. <b>Unverified:</b> bit costs come from the community wiki table (hypixelskyblock.minecraft.wiki/w/Bits_Shop), because the Hypixel API has no Bits Shop data. Check a cost in game before buying. The Inferno Fuel Block quantity per purchase (1 vs a stack) is also not confirmed. This tab has no purchase limits or stock data.</p>';
+    h += '<p class="hint"><b>How to read this.</b> Coins per bit = what the item sells for divided by its bit cost, best first. Prices come from SkyCofl for every item and refresh at most every 2 minutes while this tab is open' + (BITS_T ? ' (last refreshed ' + new Date(BITS_T).toLocaleTimeString() + ')' : ' (loading...)') + '. Bazaar items use the instant-sell price. Auction House items use the lowest BIN, which is a floor on a listing that may not sell at all, so thin items (Dyes, Hologram and similar) are less reliable than Bazaar rows. No tax or fees are subtracted. <b>Unverified:</b> bit costs come from the community wiki table (hypixelskyblock.minecraft.wiki/w/Bits_Shop), because the Hypixel API has no Bits Shop data. Check a cost in game before buying. The Inferno Fuel Block quantity per purchase (1 vs a stack) is also not confirmed. This tab has no purchase limits or stock data.</p>';
     h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Best coins per bit</div><div class="v">' + (ok[0] ? num(Math.round(ok[0].cpb)) : '-') + '</div></div><div class="stat"><div class="k">Median coins per bit</div><div class="v">' + (ok.length ? num(Math.round(ok[Math.floor(ok.length / 2)].cpb)) : '-') + '</div></div></div>';
     h += '<table class="bztable"><tr><th>#</th><th>Item</th><th>Bits</th><th>Coins per bit</th><th>Value</th><th>Price source</th><th>Bazaar weekly sells</th></tr>';
-    ok.forEach((r, i) => { h += '<tr data-bzp="' + (r.src === 'bz' ? r.id : '') + '"><td>' + (i + 1) + '</td><td><span class="bzico">' + productVisual(r.id) + '</span>' + esc(prettyName(r.id)) + '</td><td>' + num(r.bits) + '</td><td style="color:' + (i < 3 ? '#5f5' : '#fff') + '"><b>' + num(Math.round(r.cpb)) + '</b></td><td>' + bzPrice(r.p) + '</td><td>' + (r.src === 'bz' ? 'Bazaar instant sell' : 'Lowest BIN') + '</td><td>' + (r.vol == null ? '-' : num(r.vol)) + '</td></tr>'; });
+    ok.forEach((r, i) => { h += '<tr data-bzp="' + (r.src === 'bz' ? r.id : '') + '"><td>' + (i + 1) + '</td><td><span class="bzico">' + productVisual(r.id) + '</span>' + esc(prettyName(r.id)) + '</td><td>' + num(r.bits) + '</td><td style="color:' + (i < 3 ? '#5f5' : '#fff') + '"><b>' + num(Math.round(r.cpb)) + '</b></td><td>' + bzPrice(r.p) + '</td><td>' + esc(r.psrc) + '</td><td>' + (r.vol == null ? '-' : num(r.vol)) + '</td></tr>'; });
     h += '</table>';
-    const miss = none.map((r) => [prettyName(r.id), r.bits, 'No price found right now (' + (r.src === 'bz' ? 'not on the Bazaar' : 'no lowest BIN listed') + ')']).concat(BITS_NOPRICE);
+    const miss = none.map((r) => [prettyName(r.id), r.bits, 'No price found right now (neither SkyCofl nor the fallback sources have one)']).concat(BITS_NOPRICE);
     h += '<h4>Not ranked</h4><ul class="hint">' + miss.map((m) => '<li><b>' + esc(m[0]) + '</b> (' + num(m[1]) + ' bits): ' + esc(m[2]) + '</li>').join('') + '</ul>';
     return h + '</section>';
 }
