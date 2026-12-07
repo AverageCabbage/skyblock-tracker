@@ -2131,6 +2131,64 @@ function tabDaily(s) {
     return h + '</section>';
 }
 
+// ---- Calendar popup (button at the top). Pure calendar maths, nothing fetched except the current mayor. Verified rules (wiki Time Systems page): SkyBlock epoch = 1st of Early Spring, Year 1, 00:00 = 2019-06-11 17:55:00 UTC (unix 1560275700); 1 SkyBlock day = 20 real minutes, 1 month = 31 days, 1 year = 12 months = 372 days = 124 real hours. Event dates: wiki Events/Yearly_Events_Table. Dark Auction: every 3rd SkyBlock day, starting at XX:55 real time; Jacob's Farming Contest: every 3rd day, XX:15 to XX:35 (wiki Events/Calendar_Events_Table). Which days those are follows from the epoch (day 1 starts at :55, so Dark Auction days are the days where (day of year - 1) is divisible by 3, Jacob's the days that start at :15); I derived that and it agrees with the :55 and :15 rule. Jacob's crops are not known in advance here. Season of Jerry: the wiki says Late Winter 24-26, skyblock.events says all of Late Winter; the wiki is used. Mayor events depend on the mayor's perks, so they are not drawn.
+const SB_DAY_MS = 20 * 60 * 1000, SB_MONTHS = ['Early Spring', 'Spring', 'Late Spring', 'Early Summer', 'Summer', 'Late Summer', 'Early Autumn', 'Autumn', 'Late Autumn', 'Early Winter', 'Winter', 'Late Winter'];
+const CAL_EV = [
+    { n: "Hoppity's Hunt", a: [0, 1], b: [2, 31], ic: 'item/egg', c: '#ff8ad0' }, { n: 'Election over, new mayor', a: [2, 27], b: [2, 27], ic: 'item/paper', c: '#9cf' }, { n: 'Traveling Zoo', a: [3, 1], b: [3, 3], ic: 'item/bone', c: '#fa0' }, { n: 'Election booth opens', a: [5, 27], b: [5, 27], ic: 'item/paper', c: '#9cf' },
+    { n: 'Harvest Feast', a: [6, 1], b: [8, 31], ic: 'item/pumpkin_pie', c: '#e8a050' }, { n: 'Spooky Festival', a: [7, 29], b: [7, 31], ic: 'block/carved_pumpkin', c: '#f80' }, { n: 'Traveling Zoo', a: [9, 1], b: [9, 3], ic: 'item/bone', c: '#fa0' }, { n: 'Season of Jerry', a: [11, 24], b: [11, 26], ic: 'item/snowball', c: '#8cf' }, { n: 'New Year Celebration', a: [11, 29], b: [11, 31], ic: 'item/cake', c: '#f55' },
+];
+const CAL = { open: false, y: null, m: null, mayor: undefined };
+const sbDate = (ms) => { const d = Math.floor((ms - SB_EPOCH) / SB_DAY_MS), y = Math.floor(d / 372) + 1, doy = d - (y - 1) * 372; return { y, m: Math.floor(doy / 31), dom: (doy % 31) + 1, doy: doy + 1, ms: SB_EPOCH + d * SB_DAY_MS }; };
+const sbMs = (y, m, dom) => SB_EPOCH + ((y - 1) * 372 + m * 31 + dom - 1) * SB_DAY_MS;
+const calTime = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const calIn = (ms) => { const d = ms - Date.now(); if (d <= 0) return 'now'; const m = Math.round(d / 60000); return m < 60 ? 'in ' + m + ' min' : m < 2880 ? 'in ' + (m / 60).toFixed(1) + ' h' : 'in ' + (m / 1440).toFixed(1) + ' days'; };
+function calDayEvents(y, m, dom) {
+    const out = []; const v = m * 31 + dom;
+    for (const e of CAL_EV) { if (v >= e.a[0] * 31 + e.a[1] && v <= e.b[0] * 31 + e.b[1]) out.push(e); }
+    const n = (y - 1) * 372 + m * 31 + dom - 1; const min = (55 + 20 * (n % 3)) % 60; // start minute of this day
+    if (min === 55) out.push({ n: 'Dark Auction (at :55 real time)', ic: 'block/gold_block', c: '#fd5', k: 'da' });
+    if (min === 15) out.push({ n: "Jacob's Farming Contest (:15 to :35 real time)", ic: 'item/wheat', c: '#9d5', k: 'jc' });
+    return out;
+}
+function calNext() {
+    const now = Date.now(), cur = sbDate(now), L = [];
+    const nextDay = (want) => { let d = Math.floor((now - SB_EPOCH) / SB_DAY_MS) + 1; while ((55 + 20 * (d % 3)) % 60 !== want) d++; return SB_EPOCH + d * SB_DAY_MS; };
+    L.push({ t: nextDay(55), n: 'Dark Auction', ic: 'block/gold_block' }); L.push({ t: nextDay(15), n: "Jacob's Farming Contest", ic: 'item/wheat' });
+    for (const e of CAL_EV) { for (const yy of [cur.y, cur.y + 1]) { const st = sbMs(yy, e.a[0], e.a[1]), en = sbMs(yy, e.b[0], e.b[1]) + SB_DAY_MS; if (en > now) { L.push({ t: st > now ? st : now, running: st <= now, end: en, n: e.n, ic: e.ic }); break; } } }
+    return L.sort((a, b) => a.t - b.t);
+}
+function calLoadMayor() { if (CAL.mayor !== undefined) return; CAL.mayor = null; fetch('https://api.hypixel.net/v2/resources/skyblock/election').then((r) => r.json()).then((d) => { CAL.mayor = d?.mayor || null; if (CAL.open) calRender(); }).catch(() => {}); }
+function calHtml() {
+    const now = Date.now(), cur = sbDate(now); if (CAL.y == null) { CAL.y = cur.y; CAL.m = cur.m; }
+    const { y, m } = CAL; const start = sbMs(y, m, 1), end = sbMs(y, m, 32);
+    let h = '<div class="calbox"><div class="calhead"><button class="tab" data-cal="py">&laquo; Year</button><button class="tab" data-cal="pm">&lsaquo; Prev</button><b class="caltitle">' + SB_MONTHS[m] + ', Year ' + y + '</b><button class="tab" data-cal="nm">Next &rsaquo;</button><button class="tab" data-cal="ny">Year &raquo;</button><button class="tab" data-cal="today">Today</button><button class="tab" data-cal="close" style="margin-left:auto">&#10005; Close</button></div>';
+    h += '<div class="hint">Month runs ' + esc(calTime(start)) + ' to ' + esc(calTime(end)) + ' (your time). Now: ' + SB_MONTHS[cur.m] + ' ' + cur.dom + ', Year ' + cur.y + '. Hover a day for its real time and events.</div><div class="calgrid">';
+    for (let d = 1; d <= 31; d++) {
+        const ev = calDayEvents(y, m, d), t0 = sbMs(y, m, d), isNow = y === cur.y && m === cur.m && d === cur.dom;
+        const tip = '<div style="color:#fa0;font-weight:700">' + SB_MONTHS[m] + ' ' + d + ', Year ' + y + '</div><div style="color:#aaa">' + esc(calTime(t0)) + ' to ' + esc(new Date(t0 + SB_DAY_MS).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div>' + (ev.length ? ev.map((e) => '<div style="color:' + e.c + '">' + esc(e.n) + '</div>').join('') : '<div style="color:#777">No events</div>');
+        h += '<div class="calday' + (isNow ? ' now' : '') + '" data-tip="' + esc(tip) + '"><div class="cdn">' + d + '</div><div class="cdi">' + ev.slice(0, 4).map((e) => tabIcon(e.ic)).join('') + '</div></div>';
+    }
+    h += '</div><div class="calside"><h4>Next up (your time)</h4>';
+    h += calNext().slice(0, 9).map((e) => '<div class="calrow">' + tabIcon(e.ic) + '<span>' + esc(e.n) + '</span><small>' + (e.running ? 'running, ends ' + esc(calTime(e.end)) : esc(calTime(e.t)) + ' (' + calIn(e.t) + ')') + '</small></div>').join('');
+    const my = CAL.mayor; h += '<div class="hint" style="margin-top:8px">' + (my ? 'Mayor: <b>' + esc(my.name) + '</b> (elected Year ' + (my.election?.year ?? my.election) + (my.minister?.name ? ', minister ' + esc(my.minister.name) : '') + '). Perks: ' + esc((my.perks || []).map((p) => p.name).join(', ')) + '. Source: Hypixel election resource.' : 'Loading mayor...') + '</div>';
+    h += '<div class="hint" style="margin-top:6px">Dates: community wiki Events pages and the wiki Time Systems page. Jacob\'s crops are not shown. Season of Jerry is Late Winter 24-26 on the wiki but "all of Late Winter" on skyblock.events; the wiki is used.</div></div></div>';
+    return h;
+}
+function calRender() { let el = document.getElementById('calov'); if (!CAL.open) { el?.remove(); return; } if (!el) { el = document.createElement('div'); el.id = 'calov'; el.className = 'calov'; document.body.appendChild(el); } el.innerHTML = calHtml(); }
+function calSave() { lsSet('cal_ui', { open: CAL.open, y: CAL.y, m: CAL.m }); }
+document.addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-cal]'), bg = e.target.id === 'calov', open = e.target.closest?.('#calbtn');
+    if (open) { CAL.open = !CAL.open; calLoadMayor(); calRender(); calSave(); return; }
+    if (bg) { CAL.open = false; calRender(); calSave(); return; }
+    if (!b) return; const a = b.dataset.cal; const mi = (CAL.y - 1) * 12 + CAL.m;
+    const set = (i) => { CAL.y = Math.floor(i / 12) + 1; CAL.m = ((i % 12) + 12) % 12; };
+    if (a === 'close') CAL.open = false; else if (a === 'pm') set(mi - 1); else if (a === 'nm') set(mi + 1); else if (a === 'py') CAL.y = Math.max(1, CAL.y - 1); else if (a === 'ny') CAL.y++; else if (a === 'today') { const c = sbDate(Date.now()); CAL.y = c.y; CAL.m = c.m; }
+    calRender(); calSave(); tt.style.display = 'none';
+});
+document.addEventListener('keydown', (e) => { if (!CAL.open || e.target.matches?.('input,select,textarea')) return; if (e.key === 'Escape') { CAL.open = false; } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const mi = (CAL.y - 1) * 12 + CAL.m + (e.key === 'ArrowRight' ? 1 : -1); CAL.y = Math.floor(mi / 12) + 1; CAL.m = ((mi % 12) + 12) % 12; } else return; calRender(); calSave(); });
+setInterval(() => { if (CAL.open) calRender(); }, 30000);
+try { const u = JSON.parse(localStorage.getItem('cal_ui')); if (u) { CAL.y = u.y; CAL.m = u.m; if (u.open) { CAL.open = true; calLoadMayor(); setTimeout(calRender, 300); } } } catch {}
+
 // ---- Reload persistence. The whole viewed state is captured as small JSON: player, profile and tab in the query string, every filter/sort/page/search/selection in the URL hash (#u=...), and the scroll position plus a copy of everything in localStorage ('last_view', 'last_ui'). A bare reload restores from localStorage; a shared link carries the hash.
 const UI_KEYS = ['kat', 'enderPage', 'bpSel', 'nwView', 'accSort', 'petSort', 'musSt', 'bz', 'ah', 'mm', 'route'];
 const MK_KEYS = ['mode', 'q', 'tag', 'name', 'f', 'order', 'page', 'range', 'bq', 'bTag', 'bRange'];

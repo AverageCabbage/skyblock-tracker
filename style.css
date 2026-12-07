@@ -198,3 +198,11 @@ h1 .logo{width:32px;height:32px;image-rendering:pixelated;vertical-align:-6px;ma
 .rbtn{padding:1px 8px;font-size:12px;margin-left:6px}
 
 .dyl{display:grid;gap:6px}.dyrow{display:flex;align-items:center;gap:10px;background:#1b1e24;border:1px solid #2c3037;border-radius:8px;padding:6px 10px}.dyrow .ico{width:28px;height:28px;image-rendering:pixelated}.dyn{flex:1;min-width:0}.dyn small{color:var(--dim);display:block;font-size:12px}.dytag{font-size:10.5px;letter-spacing:.5px;border-radius:4px;padding:1px 6px;border:1px solid #3b3f48;color:#8a8f98}.dytag.auto{color:#7fd0ff;border-color:#2d5870}.dypill{font:inherit;font-size:12.5px;font-weight:700;border-radius:6px;padding:4px 10px;min-width:104px;text-align:center;border:1px solid}.dypill.ok{color:#5f5;background:#12301a;border-color:#2a6b3a}.dypill.no{color:#f77;background:#301616;border-color:#6b2a2a}button.dypill{cursor:pointer}
+
+.calov{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:45;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px}
+.calbox{background:#14161b;border:1px solid #3b3f48;border-radius:10px;padding:14px;max-width:880px;width:100%}
+.calhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.caltitle{font-size:18px;margin:0 8px;color:#fa0}
+.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:10px 0}
+.calday{background:#1b1e24;border:1px solid #2c3037;border-radius:6px;min-height:62px;padding:3px 5px;cursor:default}.calday.now{border-color:#7f7;background:#17301c;box-shadow:0 0 0 1px #7f7}.cdn{font-size:12px;color:var(--dim)}.calday.now .cdn{color:#7f7;font-weight:700}.cdi{display:flex;flex-wrap:wrap;gap:2px;margin-top:2px}.cdi .ico{width:18px;height:18px;image-rendering:pixelated}
+.calside h4{margin:6px 0}.calrow{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid #22252c}.calrow .ico{width:20px;height:20px}.calrow span{flex:1}.calrow small{color:var(--dim)}
+@media(max-width:600px){.calday{min-height:48px}.cdi .ico{width:14px;height:14px}}
