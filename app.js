@@ -1435,7 +1435,7 @@ function tabMoney(s) {
 
 // ---- Money methods. Rates: SkyCofl community task tracker (sky.coflnet.com/api/tasks), third party. They are averages across players, not tuned to his gear.
 let TASKS = null, TASKS_ERR = null;
-function tasksLoad() { if (TASKS || TASKS_ERR || tasksLoad.p) return; tasksLoad.p = fetch(COFL + '/tasks').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { TASKS = d; }).catch((e) => { TASKS_ERR = String(e); }).then(() => { if (STATE?.tab === 'money') render(); }); }
+function tasksLoad() { if (TASKS || TASKS_ERR || tasksLoad.p) return; tasksLoad.p = fetch(COFL + '/tasks').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { TASKS = d.concat(LOCAL_METHODS.filter((m) => !d.some((t) => t.slug === m.slug))); }).catch((e) => { TASKS_ERR = String(e); }).then(() => { if (STATE?.tab === 'money') render(); }); }
 // Hourly snapshots of the SkyCofl data (written by a scheduled GitHub Actions job to the repo's data branch): history, trend, game-update signal.
 let SNAP = null, SNAP_ERR = null;
 function snapLoad() { if (SNAP || SNAP_ERR || snapLoad.p) return; snapLoad.p = fetch('https://raw.githubusercontent.com/AverageCabbage/skyblock-tracker/data/summary.json').then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))).then((d) => { SNAP = d; }).catch((e) => { SNAP_ERR = String(e); }).then(() => { if (STATE?.tab === 'money') render(); }); }
@@ -1462,8 +1462,65 @@ function reqCheck(r, st) { // returns true / false / null (cannot be checked fro
     }
 }
 function liveDropValue(s, t) { let tot = 0, n = 0, cov = 0; for (const d of t.drops || []) { n++; const bz = s.bazaar.products[d.itemTag]?.sell_summary?.[0]?.pricePerUnit; const px = bz ?? LB?.[d.itemTag] ?? null; if (px != null) { cov++; tot += d.ratePerHour * px; } else tot += d.ratePerHour * d.priceEach; } return { tot, cov, n }; }
-function methodConf(t) { if (t.source === 'formula') return ['low', 'formula estimate, not measured by players']; const h = t.communityTrackedHours || 0, c = t.contributors || 0; if (h >= 10 && c >= 10) return ['high', c + ' contributors, ' + h.toFixed(0) + ' tracked hours']; if (h >= 2 && c >= 3) return ['medium', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; return ['low', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; }
-const METHOD_EXTRAS = { 'lunar-moth-trapping': { note: 'Flagged earlier as likely a trap: the rate depends on a thin, easily moved market. Repriced figure differs a lot from the community figure. Verify before relying on it.' }, 'experimentation-table': { note: 'Limited by charges: one free charge per 24h, up to three stored, so the hourly rate only applies to the time spent, not nonstop.' } }; // // extensible: slug -> { note, adjust(stats) } for hand-added methods or per-method notes later
+function methodConf(t) { if (t.source === 'research') return ['low', 'built from community guides and posts, not player-tracked measurements']; if (t.source === 'formula') return ['low', 'formula estimate, not measured by players']; const h = t.communityTrackedHours || 0, c = t.contributors || 0; if (h >= 10 && c >= 10) return ['high', c + ' contributors, ' + h.toFixed(0) + ' tracked hours']; if (h >= 2 && c >= 3) return ['medium', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; return ['low', c + ' contributors, ' + h.toFixed(1) + ' tracked hours']; }
+const METHOD_EXTRAS = { 'lunar-moth-trapping': { note: 'Flagged earlier as likely a trap: the rate depends on a thin, easily moved market. Repriced figure differs a lot from the community figure. Verify before relying on it.' }, 'experimentation-table': { note: 'Limited by charges: one free charge per 24h, up to three stored, so the hourly rate only applies to the time spent, not nonstop.' }, 'frag-running': { note: 'Assumes 40 runs/h with about 0.5 frag drops per run split evenly across the four giants; community posts (Jun-Oct 2025) put drops per run anywhere from 0.25 to 1.0. Repriced column recomputes from live frag prices.' }, 'diana-mythological': { note: 'Repriced column excludes Chimera book drops (Minos Inquisitor lootshare): rare, very high value, and the main driver of the 75-100M+/h community figures. Not live-priced.' } }; // // extensible: slug -> { note, adjust(stats) } for hand-added methods or per-method notes later
+
+// Local methods: SkyCofl /tasks does not track these. Rates are GUIDE builds from named community sources, not player-tracked measurements; drops reprice live.
+const LOCAL_METHODS = [
+  {
+    name: 'Frag Running (F7)', slug: 'frag-running', category: 'Dungeon',
+    description: 'Rush the Floor VII blood room, kill the four giants, reset without finishing the boss. Income is their frag drops: Diamante\'s Handle, L.A.S.R.\'s Eye, Bigfoot\'s Bola and Jolly Pink Rock. SkyCofl does not track this, so the typical rate is a community build: 40 runs/h at ~0.5 frag drops per run (r/HypixelSkyblock and Hypixel forums, Jun-Oct 2025). L.A.S.R.\'s Eye is the big ticket since the Skeleton Master Chestplate meta (forums, Oct 2025).',
+    type: 'active', coinsPerHour: 12e6, source: 'research', communityTrackedHours: 0, contributors: 0,
+    island: 'Dungeon Hub', where: 'The Catacombs (F7) - blood room', warp: '/warp dungeon_hub',
+    wikiUrl: 'https://hypixelskyblock.minecraft.wiki/w/The_Catacombs_-_Floor_VII', whereWikiUrl: 'https://hypixelskyblock.minecraft.wiki/w/Dungeon_Hub',
+    steps: [
+      { number: 1, text: 'Type /warp dungeon_hub and queue Floor VII solo (needs Catacombs 24+ and Floor 6 cleared).' },
+      { number: 2, text: 'Rush straight to the blood room. Community posts name Skeleton Master Chestplate as the cheap fast-clear piece (Hypixel forums, Oct 2025); check the current meta before investing.' },
+      { number: 3, text: "Kill the Watcher's blood-room giants: Diamante Giant, L.A.S.R., Bigfoot and Jolly Pink Giant. Community advice is high Looting on the weapon (r/HypixelSkyblock, Jun 2025)." },
+      { number: 4, text: 'Leave and requeue; 40 runs/h is the community benchmark. Your pace may differ.' },
+      { number: 5, text: 'Sell the frags on the Auction House. The Repriced column values 5 of each frag per hour at live prices: 40 runs/h x ~0.5 drops split four ways. L.A.S.R.\'s Eye dominates the total right now.' },
+    ],
+    drops: [
+      { itemTag: 'GIANT_FRAGMENT_DIAMOND', itemName: 'Diamante\'s Handle', ratePerHour: 5, priceEach: 5.3e5 },
+      { itemTag: 'GIANT_FRAGMENT_LASER', itemName: 'L.A.S.R.\'s Eye', ratePerHour: 5, priceEach: 1.81e6 },
+      { itemTag: 'GIANT_FRAGMENT_BIGFOOT', itemName: 'Bigfoot\'s Bola', ratePerHour: 5, priceEach: 4.8e4 },
+      { itemTag: 'GIANT_FRAGMENT_BOULDER', itemName: 'Jolly Pink Rock', ratePerHour: 5, priceEach: 4.8e4 },
+    ],
+    requirements: [
+      { label: 'Combat 15', kind: 'skill_level', key: 'combat', target: 15, hard: true },
+      { label: 'Catacombs 24', kind: 'catacombs_level', key: null, target: 24, hard: true },
+      { label: 'Clear Floor 6', kind: 'dungeon_floor', key: 'normal', target: 6, hard: true },
+    ],
+    available: true,
+  },
+  {
+    name: 'Diana (Mythological Ritual)', slug: 'diana-mythological', category: 'Mob Farming',
+    description: 'Dig Griffin burrow chains with an Ancestral Spade while Mayor Diana holds the Mythological Ritual perk, kill the mythological mobs, and lootshare Minos Inquisitors for Chimera books. SkyCofl does not track this; the 75-100M+/h figure is from a 2026 Hypixel forums guide and leans heavily on Chimera luck. The Repriced column values only the common drops live.',
+    type: 'active', coinsPerHour: 75e6, source: 'research', communityTrackedHours: 0, contributors: 0,
+    island: 'Hub', where: 'Hub (burrows spawn across the island)', warp: '/warp hub',
+    wikiUrl: 'https://hypixelskyblock.minecraft.wiki/w/Diana', whereWikiUrl: 'https://hypixelskyblock.minecraft.wiki/w/Hub',
+    requiredEvent: 'Mythological Ritual (Mayor Diana)', available: false,
+    availabilityNote: 'Event method: only while Mayor Diana is elected with the Mythological Ritual perk. Not active as of Dec 7, 2026 (Finnegan is mayor).',
+    steps: [
+      { number: 1, text: 'Requires Diana elected with Mythological Ritual. Get an Ancestral Spade (Diana event shop) and a Legendary Griffin pet; community guides treat the griffin as near-required for good rates.' },
+      { number: 2, text: 'Hold the spade: it points to the next burrow in a chain of 4. The last burrow spawns a mythological mob.' },
+      { number: 3, text: 'Kill mobs with high Magic Find. Minos Inquisitors drop Chimera books via lootshare: rare, huge value, and the main driver of the 75-100M+/h community figures (Hypixel forums, 2026).' },
+      { number: 4, text: 'Repriced column assumes per hour (GUIDE assumptions, unverified): ~30 Griffin Feathers, ~25 Enchanted Ancient Claws, ~1 each of Dwarf Turtle Shelmet, Antique Remedies and Crochet Tiger Plushie, ~0.5 Daedalus Stick, ~0.3 Minos Relic, ~0.2 Crown of Greed.' },
+      { number: 5, text: 'Sell during the event; prices fall as supply floods in, so the early hours of Diana earn the most.' },
+    ],
+    drops: [
+      { itemTag: 'GRIFFIN_FEATHER', itemName: 'Griffin Feather', ratePerHour: 30, priceEach: 1.36e5 },
+      { itemTag: 'ENCHANTED_ANCIENT_CLAW', itemName: 'Enchanted Ancient Claw', ratePerHour: 25, priceEach: 3.06e4 },
+      { itemTag: 'DWARF_TURTLE_SHELMET', itemName: 'Dwarf Turtle Shelmet', ratePerHour: 1, priceEach: 1.96e5 },
+      { itemTag: 'ANTIQUE_REMEDIES', itemName: 'Antique Remedies', ratePerHour: 1, priceEach: 1.96e5 },
+      { itemTag: 'CROCHET_TIGER_PLUSHIE', itemName: 'Crochet Tiger Plushie', ratePerHour: 1, priceEach: 3.43e5 },
+      { itemTag: 'DAEDALUS_STICK', itemName: 'Daedalus Stick', ratePerHour: 0.5, priceEach: 4.79e5 },
+      { itemTag: 'MINOS_RELIC', itemName: 'Minos Relic', ratePerHour: 0.3, priceEach: 9.31e6 },
+      { itemTag: 'CROWN_OF_GREED', itemName: 'Crown of Greed', ratePerHour: 0.2, priceEach: 1.74e6 },
+    ],
+    requirements: [],
+  },
+];
 
 // ---- Profile readiness model. HEURISTIC (my own, not from SkyCofl or Hypixel): the community rate is an average over mostly strong players, so a method is
 // only "ready" if the profile's gear and relevant skill are at least at the tier that rate implies. Thresholds below are judgement calls, flagged as unverified.
