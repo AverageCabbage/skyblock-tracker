@@ -311,7 +311,7 @@ function cataTip(name, xp) {
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
     ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
-    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
+    ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['bits', 'Bits Shop', 'item/cookie'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
 
@@ -410,7 +410,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     content.innerHTML = html;
@@ -2112,6 +2112,34 @@ function dyRows(s) {
     add({ g: 'Garden & misc', id: 'sanger', name: 'Sanger (shard trade)', icon: 'item/prismarine_shard', auto: false, src: 'Not in the API. Wiki: 1 daily trade.' });
     for (const r of R) { if (!r.auto) { r.done = !!man[r.id]; r.manual = true; } }
     return { R, E };
+}
+// ---- Bits Shop deals ----
+// Costs: community wiki hypixelskyblock.minecraft.wiki/w/Bits_Shop (fetched 2026-12-06; the Hypixel API has no Bits Shop data, so these are NOT read from the game). Prices: Bazaar instant sell (Hypixel API) or lowest BIN (lb.tricked.pro).
+const BITS_SHOP = [
+    ['KISMET_FEATHER', 1350, 'bz'], ['MATRIARCH_PARFUM', 1200, 'ah'], ['HOLOGRAM', 2000, 'ah'], ['DITTO_BLOB', 600, 'ah'], ['BUILDERS_WAND', 12000, 'ah'], ['BLOCK_ZAPPER', 5000, 'ah'], ['BITS_TALISMAN', 15000, 'ah'], ['PORTALIZER', 4800, 'ah'], ['AUTOPET_RULES_2', 21000, 'ah'],
+    ['INFERNO_FUEL_BLOCK', 75, 'bz'], ['SHARD_BITBUG', 5000, 'bz'], ['ACCESSORY_ENRICHMENT', 5000, 'ah'], ['KAT_FLOWER', 500, 'ah'], ['KAT_BOUQUET', 2500, 'ah'], ['HEAT_CORE', 3000, 'ah'], ['HYPER_CATALYST_UPGRADE', 300, 'ah'], ['ULTIMATE_CARROT_CANDY_UPGRADE', 8000, 'ah'],
+    ['COLOSSAL_EXP_BOTTLE_UPGRADE', 1200, 'ah'], ['JUMBO_BACKPACK_UPGRADE', 4000, 'ah'], ['MINION_STORAGE_EXPANDER', 1500, 'ah'], ['POCKET_SACK_IN_A_SACK', 8000, 'ah'], ['TRIO_CONTACTS_ADDON', 6450, 'ah'],
+    ['DYE_PURE_WHITE', 250000, 'ah'], ['DYE_PURE_BLACK', 250000, 'ah'],
+    ['ENCHANTMENT_EXPERTISE_1', 4000, 'bz'], ['ENCHANTMENT_COMPACT_1', 4000, 'bz'], ['ENCHANTMENT_CULTIVATING_1', 4000, 'bz'], ['ENCHANTMENT_ABSORB_1', 4000, 'bz'], ['ENCHANTMENT_CHAMPION_1', 4000, 'bz'], ['ENCHANTMENT_HECATOMB_1', 6000, 'bz'], ['ENCHANTMENT_TOXOPHILITE_1', 4000, 'bz'],
+];
+const BITS_NOPRICE = [['God Potion', 1500, 'Two item ids (GOD_POTION and GOD_POTION_2) show very different lowest BINs, so I cannot tell which one is the shop item'], ['Dungeon / Rune / Flower / Dwarven / Crystal Hollows Sack', 14000, 'Cannot be traded, so there is no market price'], ['Abicases (Sumsung, Rezar, Blue variants)', 15000, 'All Abicase variants share one item id with different models, so lowest BIN cannot tell them apart']];
+function tabBits(s) {
+    if (!LB) { lbP.then(() => { if (STATE && STATE.tab === 'bits') render(); }); return '<section><h3>Bits Shop deals</h3><p class="hint">Loading lowest BIN prices...</p></section>'; }
+    const rows = BITS_SHOP.map(([id, bits, src]) => {
+        let p = null, vol = null;
+        if (src === 'bz') { const q = s.bazaar.products[id]?.quick_status; if (q && q.sellPrice > 0) { p = q.sellPrice; vol = q.sellMovingWeek; } } else if (LB[id] > 0) p = LB[id];
+        return { id, bits, src, p, vol, cpb: p == null ? null : p / bits };
+    });
+    const ok = rows.filter((r) => r.cpb != null).sort((a, b) => b.cpb - a.cpb), none = rows.filter((r) => r.cpb == null);
+    let h = '<section><h3>' + tabIcon('item/cookie') + 'Bits Shop deals</h3>';
+    h += '<p class="hint"><b>How to read this.</b> Coins per bit = what the item sells for divided by its bit cost, best first. Bazaar items use the instant-sell price. Auction House items use the lowest BIN, which is a floor on a listing that may not sell at all, so thin items (Dyes, Hologram and similar) are less reliable than Bazaar rows. No tax or fees are subtracted. <b>Unverified:</b> bit costs come from the community wiki table (hypixelskyblock.minecraft.wiki/w/Bits_Shop), because the Hypixel API has no Bits Shop data. Check a cost in game before buying. The Inferno Fuel Block quantity per purchase (1 vs a stack) is also not confirmed. This tab has no purchase limits or stock data.</p>';
+    h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Best coins per bit</div><div class="v">' + (ok[0] ? num(Math.round(ok[0].cpb)) : '-') + '</div></div><div class="stat"><div class="k">Median coins per bit</div><div class="v">' + (ok.length ? num(Math.round(ok[Math.floor(ok.length / 2)].cpb)) : '-') + '</div></div></div>';
+    h += '<table class="bztable"><tr><th>#</th><th>Item</th><th>Bits</th><th>Coins per bit</th><th>Value</th><th>Price source</th><th>Bazaar weekly sells</th></tr>';
+    ok.forEach((r, i) => { h += '<tr data-bzp="' + (r.src === 'bz' ? r.id : '') + '"><td>' + (i + 1) + '</td><td><span class="bzico">' + productVisual(r.id) + '</span>' + esc(prettyName(r.id)) + '</td><td>' + num(r.bits) + '</td><td style="color:' + (i < 3 ? '#5f5' : '#fff') + '"><b>' + num(Math.round(r.cpb)) + '</b></td><td>' + bzPrice(r.p) + '</td><td>' + (r.src === 'bz' ? 'Bazaar instant sell' : 'Lowest BIN') + '</td><td>' + (r.vol == null ? '-' : num(r.vol)) + '</td></tr>'; });
+    h += '</table>';
+    const miss = none.map((r) => [prettyName(r.id), r.bits, 'No price found right now (' + (r.src === 'bz' ? 'not on the Bazaar' : 'no lowest BIN listed') + ')']).concat(BITS_NOPRICE);
+    h += '<h4>Not ranked</h4><ul class="hint">' + miss.map((m) => '<li><b>' + esc(m[0]) + '</b> (' + num(m[1]) + ' bits): ' + esc(m[2]) + '</li>').join('') + '</ul>';
+    return h + '</section>';
 }
 function tabDaily(s) {
     const { R, E } = dyRows(s); const now = Date.now();
