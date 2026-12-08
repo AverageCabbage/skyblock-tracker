@@ -61,7 +61,7 @@ async function resolveIgn(ign) {
 }
 
 const SKILL_NAMES = ['farming','mining','combat','foraging','fishing','enchanting','alchemy','carpentry','runecrafting','social','taming','hunting'];
-const showErr = (e) => { content.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; };
+const showErr = (e) => { console.error(e); const loc = String(e.stack || '').split('\n').slice(1, 4).map((x) => x.trim().replace(/https?:\/\/[^ )]*\//g, '')).join(' | '); content.innerHTML = '<p class="err">' + esc(e.message) + '</p>' + (loc ? '<p class="hint">Where: ' + esc(loc) + '</p>' : ''); };
 
 // ---- static resources (Hypixel public endpoints, keyless) ----
 let RES = null;
