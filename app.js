@@ -1804,7 +1804,7 @@ $('#setkey').addEventListener('click', () => {
         const m = k.match(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/); // keys are UUIDs; strips quotes, spaces, stray characters
         const clean = k.trim() ? (m ? m[0].toLowerCase() : k.replace(/[\s"'`]/g, '')) : '';
         setKey(clean);
-        if (clean) fetch('https://api.hypixel.net/v2/key', { headers: { 'API-Key': clean } }).then((r) => r.json()).then((d) => { alert(d.success ? 'Key accepted by Hypixel. Reload the page to use it.' : 'Hypixel rejected this key: ' + (d.cause || 'unknown') + '. Re-copy it from developer.hypixel.net (the key for this app) and try again.'); }).catch(() => alert('Saved, but could not reach Hypixel to test the key.'));
+        if (clean) fetch('https://api.hypixel.net/v2/skyblock/profiles?uuid=42c9996da7f14323b04b725994cdecb8', { headers: { 'API-Key': clean } }).then((r) => r.json()).then((d) => { alert(d.success ? 'Key accepted by Hypixel. Reload the page to use it.' : 'Hypixel rejected this key: ' + (d.cause || 'unknown') + '. Re-copy it from developer.hypixel.net (the key for this app) and try again.'); }).catch(() => alert('Saved, but could not reach Hypixel to test the key.'));
     }
     $('#keybanner').classList.add('hidden');
 });
