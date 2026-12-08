@@ -1878,6 +1878,7 @@ function tabCmp(s) {
     if (!c) return h + '</section>';
     if (c.loading) return h + '<p class="empty">Loading ' + esc(c.ign) + '...</p></section>';
     if (c.err) return h + '<p class="empty">Could not compare: ' + esc(c.err) + '</p></section>';
+    if (!c.s) return h + '<p class="empty">Press Compare to load ' + esc(c.ign || 'the other player') + '.</p></section>';
     const B = c.s, a = cmpVals(s), b = cmpVals(B);
     const note = c.prof && c.prof.toLowerCase() !== B.p.cute_name.toLowerCase() ? '<p class="hint">No profile named "' + esc(c.prof) + '" for ' + esc(B.ign) + ', so their last played profile "' + esc(B.p.cute_name) + '" is shown.</p>' : '';
     const cell = (x, y, f) => { const win = x != null && y != null && x > y; return '<td' + (win ? ' style="color:#5f5;font-weight:700"' : '') + '>' + (x == null ? '-' : f(x)) + '</td>'; };
