@@ -310,7 +310,7 @@ function cataTip(name, xp) {
 }
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
-    ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['setup', 'Setup', 'block/anvil'], ['inv', 'Inventory', 'block/barrel_side'],
+    ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
     ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['bits', 'Bits Shop', 'item/cookie'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
@@ -410,7 +410,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, setup: tabSetup, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab] || tabOverview)(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     // Same-tab re-renders (data refreshes, toggles) keep the user's place: vertical scroll and the horizontal position of any scrollable table wrapper. Without this, every auto-refresh snaps a scrolled table back to the left and kills a mobile scroll gesture.
@@ -1447,7 +1447,8 @@ function ovMiningForaging(me) {
     return h;
 }
 function tabMoney(s) {
-    return methodsHtml(s) + (s.route ? routeHtml(s) : '');
+    let pre = ''; try { const L = setupLean(s); pre = '<details class="hint" style="margin:6px 0"><summary><b>Your setup: ' + L.lean + '</b> (Intelligence ' + num(L.totI) + ' vs Strength + Crit Damage ' + num(L.totM) + ' on your worn gear). Click for the evidence, finishing steps and the Voidgloom to Terminator path.</summary>' + setupHtml(s) + slayerPathHtml(s) + '</details>'; } catch (e) { pre = '<p class="hint">Setup detection failed: ' + esc(String(e.message || e)) + '</p>'; }
+    return pre + methodsHtml(s) + (s.route ? routeHtml(s) : '');
 }
 
 // ---- Money methods. Rates: SkyCofl community task tracker (sky.coflnet.com/api/tasks), third party. They are averages across players, not tuned to his gear.
@@ -2104,7 +2105,7 @@ function setupPieces(s) {
 }
 const SETUP_MSTAR = ['FIRST_MASTER_STAR', 'SECOND_MASTER_STAR', 'THIRD_MASTER_STAR', 'FOURTH_MASTER_STAR', 'FIFTH_MASTER_STAR'];
 const SLAYER_XP = [10, 30, 250, 1500, 5000, 20000, 100000, 400000, 1000000];
-function tabSetup(s) {
+function setupHtml(s) {
     const P = setupPieces(s); const pr = (id) => unitPx(s, id); const bzHas = (id) => !!s.bazaar?.products?.[id];
     let h = '<section><h3>' + tabIcon('item/diamond_chestplate') + 'Setup: mage or melee, and what to finish</h3>';
     h += '<p class="hint">Orientation is a <b>heuristic</b> (not a game rule): each worn armor or equipment piece, and your highest-Damage weapon in the inventory, votes mage if its Intelligence is higher than Strength + Crit Damage, melee if lower, and neutral if both are tiny (under 20 combined). The overall call compares the totals: mage if Intelligence is at least 1.5 times Strength + Crit Damage, melee if the reverse, otherwise mixed. Stats are read from the item lore the API gives. A piece\'s vote can be wrong for items whose power is in an ability, so the evidence is shown below. Hover an item for its lore.</p>';
@@ -2133,6 +2134,11 @@ function tabSetup(s) {
     steps.sort((a, b) => (a.cost == null) - (b.cost == null) || (a.cost ?? 0) - (b.cost ?? 0));
     h += steps.length ? tbl(['Piece', 'Step', 'Cost', 'Source'], steps.map((x) => '<tr><td style="text-align:left">' + esc(x.piece) + '</td><td style="text-align:left">' + esc(x.step) + '</td><td>' + (x.cost != null ? '<b>' + coins(x.cost) + '</b>' : '-') + '</td><td style="text-align:left;color:#aaa">' + esc(x.src) + '</td></tr>').join('')) : '<p class="empty">No open finishing steps found on the worn pieces.</p>';
     h += '</section>';
+    s._lean = { lean, totI, totM, mage, melee };
+    return h;
+}
+function slayerPathHtml(s) {
+    const pr = (id) => unitPx(s, id); let h = '';
     // ---- Voidgloom to Terminator
     const sb = s.me.slayer?.slayer_bosses?.enderman || {}, xp = sb.xp || 0, k = (n) => sb['boss_kills_tier_' + n] || 0; let lvl = 0; SLAYER_XP.forEach((x, i) => { if (xp >= x) lvl = i + 1; });
     const owned = ownedItems(s), has = (id) => owned.some((e) => e.id === id); const need = Math.max(0, 100000 - xp), t4 = Math.ceil(need / 500);
@@ -2151,6 +2157,8 @@ function tabSetup(s) {
     h += '<h4 style="margin:12px 0 4px">Terminator recipe (GUIDE) at current prices (DATA)</h4>' + tbl(['Part', 'Qty', 'Each', 'Total', 'Price source'], prow) + '<p class="hint">Crafting total ' + (craftOk ? coins(craft) : 'incomplete (a part has no price)') + ' vs buying the finished item ' + (termBin != null ? coins(termBin) : '-') + '. Your purse: ' + coins(s.me.currencies?.coin_purse ?? 0) + '. Buying early ties the coins up, since Terminator cannot be used before Enderman Slayer 7.</p></section>';
     return h;
 }
+function tabSetup(s) { return setupHtml(s) + slayerPathHtml(s); } // not in the tab bar since 2026-12-09 (Caleb: no separate tab); the content now shows inside Money Methods
+const setupLean = (s) => { if (!s._lean) setupHtml(s); return s._lean; };
 
 function tabMisc(s) {
     const pm = s.me.player_stats?.pets?.milestone || {};
@@ -2614,19 +2622,24 @@ function genericRouteHtml(s, t, hasDeep) {
     h += '<h4 style="margin:12px 0 4px">SkyCofl\'s steps</h4><ol>' + (t.steps || []).map((x) => '<li>' + esc(x.text) + '</li>').join('') + '</ol>';
     return h;
 }
+// Kuudra route rows grouped by the weapon style of the item named in the step (my reading of the step titles, not a community label).
+const KSIDE = (r) => /Hyperion|Storm armor|WISE_WITHER|Wither Goggles|Fire Veil|Wand/i.test(r.title) ? 'mage' : /Terminator|Last Breath|Ragnarock|Rend|Duplex/i.test(r.title) ? 'bow/melee' : '';
+const kSide = (r) => KSIDE(r) ? ' <span style="color:' + (KSIDE(r) === 'mage' ? '#5af' : '#f95') + ';font-size:11px">[' + KSIDE(r) + ' side]</span>' : '';
 function routeHtml(s) {
     const t = (TASKS || []).find((x) => x.slug === s.route); const close = '<button class="tab" data-route-close="1" style="float:right">&#10005; Close</button>';
     let h = '<div class="routeov" data-route-close="bg"><div class="routebox">' + close;
     if (!t) return h + '<p class="empty">Method not found.</p></div></div>';
     h += '<h3 style="margin-top:0">Route: ' + esc(t.name) + '</h3>';
+    try { const L = setupLean(s); h += '<p class="hint">Your detected setup: <b>' + L.lean + '</b> (Intelligence ' + num(L.totI) + ' vs Strength + Crit Damage ' + num(L.totM) + '; a heuristic from your worn gear, evidence in the Your setup box at the top of Money Methods).</p>'; } catch (e) {}
     const m = /^kuudra-t([1-5])$/.exec(t.slug);
     if (!m) { const dg = DEEP_GUIDE[t.slug]; return h + genericRouteHtml(s, t, !!dg) + (dg ? deepGuideHtml(s, t, dg) : '') + '</div></div>'; }
     const tn = +m[1], R = kuudraRoute(s, tn);
     const infoRows = R.filter((r) => r.info && !r.done), todo = R.filter((r) => !r.done && !r.info).sort((a, b) => a.stage - b.stage || (a.cost ?? 0) - (b.cost ?? 0)), done = R.filter((r) => r.done);
     const total = todo.reduce((tt, r) => tt + (r.cost || 0), 0), unpriced = todo.filter((r) => r.cost == null && !['Requirement', 'Magical power', 'Power stone'].includes(r.cat)).length;
     h += '<p class="hint"><b>How this is ordered.</b> Requirements first. Then each piece in the order the guides need it (lowest Kuudra tier first), and inside a tier the cheapest missing piece first. There is no verified damage-per-coin formula for Kuudra, so this is a checklist in guide order, not a damage optimiser. DATA = read from your profile, live prices or SkyCofl. GUIDE = community advice from the named source, which is judgement and can be out of date. Prices are the lowest BIN of the plain item; stars, reforges, enchants, gems and attributes cost extra and are not priced here.</p>';
+    { const L = setupLean(s), sideTodo = (k) => todo.filter((r) => KSIDE(r) === k); const ms = sideTodo('mage'), bs = sideTodo('bow/melee'); h += '<p class="hint"><b>Setup fit (my reading of the step names, GUIDE order unchanged):</b> steps are tagged by the weapon style of the item they name. Still missing on the mage side: ' + ms.length + ' (' + coins(ms.reduce((a, r) => a + (r.cost || 0), 0)) + ' priced). Still missing on the bow/melee side: ' + bs.length + ' (' + coins(bs.reduce((a, r) => a + (r.cost || 0), 0)) + ' priced). Your gear leans ' + L.lean + (L.lean === 'mage' ? ', so the mage-side steps are the ones that complete what you already wear.' : L.lean === 'melee' ? ', so the bow/melee-side steps are the ones that complete what you already wear.' : ', so neither side is clearly ahead.') + ' Untagged steps (requirements, pets, power stone, armor not named by style) apply to both.</p>'; }
     h += '<p><b>Still to get:</b> ' + todo.length + ' of ' + (R.length - infoRows.length) + ' steps (' + infoRows.length + ' information rows marked i are not counted). <b>Priced items missing:</b> ' + coins(total) + (unpriced ? ' (plus ' + unpriced + ' step' + (unpriced === 1 ? '' : 's') + ' I could not price, so the real total is higher)' : '') + '.</p>';
-    const row = (r, i) => '<tr style="' + (r.done ? 'opacity:.6' : '') + '"><td>' + (r.done ? '&#10003;' : r.info ? 'i' : i + 1) + '</td><td style="text-align:left"><span style="color:#888">' + esc(r.cat) + '</span><br>' + esc(r.title) + '</td><td style="text-align:left;color:' + (r.done ? '#5f5' : '#fa0') + '">' + esc(r.status) + '</td><td style="text-align:right">' + (r.cost == null ? '<span style="color:#888">-</span>' : coins(r.cost)) + (r.costNote ? '<div style="color:#888;font-size:11px;white-space:normal;max-width:240px;text-align:left">' + esc(r.costNote) + '</div>' : '') + '</td><td style="text-align:left"><span style="color:' + (r.type === 'DATA' ? '#5f5' : '#fa0') + ';font-weight:700">' + r.type + '</span> ' + r.src.map((k) => '<a href="' + ROUTE_SRC[k][1] + '" target="_blank" rel="noopener" title="' + esc(ROUTE_SRC[k][0]) + '">' + k + '</a>').join(', ') + (r.note ? '<div style="color:#888;font-size:11px;white-space:normal;max-width:300px">' + esc(r.note) + '</div>' : '') + '</td></tr>';
+    const row = (r, i) => '<tr style="' + (r.done ? 'opacity:.6' : '') + '"><td>' + (r.done ? '&#10003;' : r.info ? 'i' : i + 1) + '</td><td style="text-align:left"><span style="color:#888">' + esc(r.cat) + '</span><br>' + esc(r.title) + kSide(r) + '</td><td style="text-align:left;color:' + (r.done ? '#5f5' : '#fa0') + '">' + esc(r.status) + '</td><td style="text-align:right">' + (r.cost == null ? '<span style="color:#888">-</span>' : coins(r.cost)) + (r.costNote ? '<div style="color:#888;font-size:11px;white-space:normal;max-width:240px;text-align:left">' + esc(r.costNote) + '</div>' : '') + '</td><td style="text-align:left"><span style="color:' + (r.type === 'DATA' ? '#5f5' : '#fa0') + ';font-weight:700">' + r.type + '</span> ' + r.src.map((k) => '<a href="' + ROUTE_SRC[k][1] + '" target="_blank" rel="noopener" title="' + esc(ROUTE_SRC[k][0]) + '">' + k + '</a>').join(', ') + (r.note ? '<div style="color:#888;font-size:11px;white-space:normal;max-width:300px">' + esc(r.note) + '</div>' : '') + '</td></tr>';
     h += '<table class="floors lt"><thead><tr><th>#</th><th>Step</th><th>Your profile</th><th>Missing cost</th><th>Source</th></tr></thead><tbody>' + todo.map(row).join('') + infoRows.map((r) => row(r, 0)).join('') + done.map((r) => row(r, 0)).join('') + '</tbody></table>';
     h += kuudraInteractions(tn);
     const mpRow = R.find((r) => r.cat === 'Magical power');
