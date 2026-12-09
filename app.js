@@ -2188,7 +2188,7 @@ function dyRows(s) {
     add({ g: 'Combat', id: 'fac', name: 'Faction quests (5)', icon: 'item/map', auto: false, src: 'Not in the API. Wiki: 5 daily, +30 to 125 reputation each.' });
     const mb = me.nether_island_player_data?.quests?.miniboss_daily || {};
     add({ g: 'Combat', id: 'mini', name: 'Crimson Isle minibosses (Ashfang, Barbarian Duke X, Bladesoul, Magma Boss, Mage Outlaw)', icon: 'item/blaze_rod', auto: false, prog: 'API flag set for: ' + (Object.keys(mb).filter((k) => mb[k]).join(', ') || 'none'), src: 'Not trusted: quests.miniboss_daily has flags, but how they reset is not documented, so they are shown for reference only. Wiki: +20 reputation each, once a day.' });
-    add({ g: 'Combat', id: 'pearls', name: 'Heavy Pearls (5)', icon: 'item/ender_pearl', auto: false, src: 'Not in the API. Wiki: 5 per day.' });
+    add({ g: 'Combat', id: 'pearls', name: 'Heavy Pearls (3, Matriarch)', icon: 'item/ender_pearl', auto: false, src: 'Not in the API. Own clock: the Matriarch resets at 8 PM US Eastern, not midnight (wiki, The Matriarch). 3 per day, up to 4 more resets with Matriarch\'s Perfume. Checking the box clears at midnight ET, not at the real reset.' });
     // Mining
     const mc = me.mining_core || {}; const m1 = cnt(mc.daily_ores_mined_mithril_ore, mc.daily_ores_mined_day_mithril_ore), m2 = cnt(mc.daily_ores_mined_gemstone, mc.daily_ores_mined_day_gemstone), m3 = cnt(mc.daily_ores_mined_glacite, mc.daily_ores_mined_day_glacite), mt = cnt(mc.daily_ores_mined, mc.daily_ores_mined_day);
     add({ g: 'Mining', id: 'pmith', name: 'Daily Powder: Mithril', icon: 'item/prismarine_crystals', auto: true, done: m1.n > 0, prog: m1.n.toLocaleString() + ' mined today', src: 'mining_core.daily_ores_mined_mithril_ore (' + m1.note + '). Done = at least one counted. The wiki task is "once per powder type"; matching this counter to it is my inference.' });
@@ -2210,7 +2210,7 @@ function dyRows(s) {
     // Enchanting
     add({ g: 'Enchanting', id: 'exp', name: 'Experimentation Table (free charge + bit renewals)', icon: 'item/experience_bottle', auto: false, src: 'Not trusted from the API: experimentation has claimed flags and attempt counters but the daily meaning is undocumented. Wiki: free charges reset 24h after the last one is used; Bits charges reset at midnight GMT.' });
     // Misc
-    add({ g: 'Garden & misc', id: 'rose', name: "Bachelor's Roses (5)", icon: 'block/poppy', auto: false, src: 'Not in the API. Wiki: 5 per day.' });
+    add({ g: 'Garden & misc', id: 'rose', name: "Bachelor's Roses (5)", icon: 'block/poppy', auto: false, src: 'Not in the API. Own clock: resets at midnight UTC, not midnight Eastern (wiki, Bachelor\'s Rose). Checking the box clears at midnight ET, not at the real reset.' });
     add({ g: 'Garden & misc', id: 'kiara', name: 'Kiara (shard trade)', icon: 'item/prismarine_shard', auto: false, src: 'Not in the API. Wiki: 1 daily trade.' });
     add({ g: 'Garden & misc', id: 'sanger', name: 'Sanger (shard trade)', icon: 'item/prismarine_shard', auto: false, src: 'Not in the API. Wiki: 1 daily trade.' });
     for (const r of R) { if (!r.auto) { r.done = !!man[r.id]; r.manual = true; } }
@@ -2261,7 +2261,7 @@ function tabDaily(s) {
     const done = R.filter((r) => r.done).length; const left = E.nextReset - now; const hh = Math.floor(left / 36e5), mm = Math.floor((left % 36e5) / 6e4);
     let h = '<section><h3>' + tabIcon('item/clock_00') + 'Dailies</h3>';
     h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Done today</div><div class="v">' + done + ' / ' + R.length + '</div></div><div class="stat"><div class="k">Resets in (US Eastern midnight)</div><div class="v">' + hh + 'h ' + mm + 'm</div></div><div class="stat"><div class="k">Reset at (your time)</div><div class="v">' + esc(new Date(E.nextReset).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div></div></div>';
-    h += '<p class="hint">AUTO rows are read from your profile. MANUAL rows are not in the API, so click the box to mark them (saved in this browser, cleared at the reset). Not every daily resets exactly at midnight (the Puzzler and Experimentation free charges are 24h cooldowns).</p>';
+    h += '<p class="hint">AUTO rows are read from your profile. MANUAL rows are not in the API, so click the box to mark them (saved in this browser, cleared at the reset). Not every daily resets at midnight ET: the Puzzler is a 24h cooldown from completion, Experimentation free charges reset 24h after the last one (Bits charges at midnight GMT), Heavy Pearls reset 8 PM ET, and Bachelor\'s Roses reset midnight UTC.</p>';
     const groups = []; for (const r of R) if (!groups.includes(r.g)) groups.push(r.g);
     for (const g of groups) {
         h += '<h4 style="margin:14px 0 6px">' + esc(g) + '</h4><div class="dyl">';
