@@ -310,7 +310,7 @@ function cataTip(name, xp) {
 }
 let STATE = null; // current player's decoded data for tabs
 const TABS = [
-    ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['inv', 'Inventory', 'block/barrel_side'],
+    ['overview', 'Overview', 'item/diamond_sword'], ['daily', 'Dailies', 'item/clock_00'], ['cmp', 'Compare', 'item/compass'], ['armor', 'Armor & Equipment', 'item/diamond_chestplate'], ['setup', 'Setup', 'block/anvil'], ['inv', 'Inventory', 'block/barrel_side'],
     ['ender', 'Ender Chest', 'item/ender_pearl'], ['bp', 'Backpacks', 'item/leather'], ['acc', 'Accessories', 'item/nether_star'], ['col', 'Collections', 'item/painting'], ['bz', 'Bazaar', 'item/gold_ingot'], ['min', 'Minions', 'item/iron_pickaxe'], ['ah', 'Auction House', 'item/gold_ingot'], ['mk', 'Market (SkyCofl)', 'item/emerald'], ['money', 'Money Methods', 'item/gold_nugget'], ['bits', 'Bits Shop', 'item/cookie'], ['pets', 'Pets', 'item/bone'], ['mus', 'Museum', 'item/item_frame'], ['nw', 'Networth', 'item/gold_nugget'], ['hunt', 'Shards & Powers', 'item/prismarine_shard'], ['rift', 'Rift', 'item/ender_eye'], ['misc', 'Miscellaneous', 'item/book'],
 ];
 const tabIcon = (p) => '<img class="ico" src="' + texUrl(p) + '" alt="" loading="lazy">';
@@ -410,7 +410,7 @@ function render() {
     const opts = s.profiles.map((x) => '<option' + (x.cute_name === p.cute_name ? ' selected' : '') + '>' + esc(x.cute_name) + '</option>').join('');
     let html = '<div class="profile-head"><h2><img class="ico" style="width:32px;height:32px" src="https://mc-heads.net/avatar/' + s.uuid + '/32" alt="">' + esc(s.ign) + '</h2>' + profSel(s) + '<div class="sub">Profile "' + esc(p.cute_name) + '" &middot; purse ' + fmt(me.currencies?.coin_purse) + ' &middot; bank ' + (p.banking ? fmt(p.banking.balance) : 'n/a') + '</div></div>';
     html += '<div class="tabs">' + TABS.map(([id, label, ic]) => '<button class="tab' + (s.tab === id ? ' on' : '') + '" data-tab="' + id + '">' + tabIcon(ic) + esc(label) + '</button>').join('') + '</div>';
-    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab])(s);
+    html += ({ overview: (x) => { const o = tabOverview(x), w = tabWeight(x), i = o.indexOf('<section><h3>Foraging</h3>'), e = i < 0 ? -1 : o.indexOf('</section>', i); return e < 0 ? o + w : o.slice(0, e + 10) + w + o.slice(e + 10); }, armor: tabArmor, setup: tabSetup, inv: tabInv, ender: tabEnder, bp: tabBp, acc: tabAcc, col: tabCol, bz: tabBz, hunt: tabHunt, min: tabMin, ah: tabAh, cmp: tabCmp, mk: tabMk, money: tabMoney, nw: tabNw, pets: tabPets, mus: tabMus, rift: tabRift, misc: tabMisc, daily: tabDaily, bits: tabBits }[s.tab])(s);
     const ae = document.activeElement; const keep = ae && ae.id && content.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') ? { id: ae.id, a: ae.selectionStart, b: ae.selectionEnd } : null;
     if (keep && morphKeep(content, html, ae)) return;
     // Same-tab re-renders (data refreshes, toggles) keep the user's place: vertical scroll and the horizontal position of any scrollable table wrapper. Without this, every auto-refresh snaps a scrolled table back to the left and kills a mobile scroll gesture.
@@ -2091,6 +2091,67 @@ const stageTbl = (name, list, val) => { const cur = list.findIndex(([, a, b]) =>
 
 // ---- Miscellaneous tab. Pet milestones: player_stats.pets.milestone.{ores_mined, sea_creatures_killed}. The next-pet targets (20,000 ores, 250 sea creatures) are only what SkyHelper's output implies for this account (8,593 + 11,407 and 45 + 205); the full tier list is not verified, so beyond the next target nothing is shown.
 const PET_MILESTONES = [['ores_mined', 'Ores Mined', 'item/iron_pickaxe', 20000], ['sea_creatures_killed', 'Sea Creatures Killed', 'item/fishing_rod', 250]];
+// ---- Setup tab: detects whether the equipped gear leans mage or melee, audits each piece for finishing steps (stars, recomb, potatoes, enchant levels) with live prices, and shows the Voidgloom to Terminator path. Orientation is a HEURISTIC from the lore stat lines of the worn pieces (see the per-piece table), not a game rule.
+const STAT_RE = /^(Strength|Crit Damage|Crit Chance|Intelligence|Ability Damage|Ferocity|Attack Speed|Damage): \+?(-?[\d,.]+)/;
+function loreStats(it) { const o = {}; for (const l of (it?.tag?.display?.Lore || [])) { const m = STAT_RE.exec(strip(l).trim()); if (m && !(m[1] in o)) o[m[1]] = parseFloat(m[2].replace(/,/g, '')) || 0; } return o; }
+function setupPieces(s) {
+    const out = []; const add = (slot, it) => { if (it?.tag?.ExtraAttributes?.id) out.push({ slot, it, ea: it.tag.ExtraAttributes, name: strip(it.tag.display?.Name || it.tag.ExtraAttributes.id), st: loreStats(it) }); };
+    const nm = ['Boots', 'Leggings', 'Chestplate', 'Helmet']; (s.armor || []).forEach((it, i) => add(nm[i] || 'Armor', it));
+    (s.equip || []).forEach((it, i) => add('Equipment ' + (i + 1), it));
+    let best = null; for (const it of (s.main || [])) { const st = loreStats(it); if (it?.tag?.ExtraAttributes?.id && st.Damage > 0 && (!best || st.Damage > best.st.Damage)) best = { it, st }; }
+    if (best) add('Best weapon in inventory', best.it);
+    return out;
+}
+const SETUP_MSTAR = ['FIRST_MASTER_STAR', 'SECOND_MASTER_STAR', 'THIRD_MASTER_STAR', 'FOURTH_MASTER_STAR', 'FIFTH_MASTER_STAR'];
+const SLAYER_XP = [10, 30, 250, 1500, 5000, 20000, 100000, 400000, 1000000];
+function tabSetup(s) {
+    const P = setupPieces(s); const pr = (id) => unitPx(s, id); const bzHas = (id) => !!s.bazaar?.products?.[id];
+    let h = '<section><h3>' + tabIcon('item/diamond_chestplate') + 'Setup: mage or melee, and what to finish</h3>';
+    h += '<p class="hint">Orientation is a <b>heuristic</b> (not a game rule): each worn armor or equipment piece, and your highest-Damage weapon in the inventory, votes mage if its Intelligence is higher than Strength + Crit Damage, melee if lower, neutral if equal or none. Stats are read from the item lore the API gives. A piece\'s vote can be wrong for items whose power is in an ability, so the evidence is shown below. Hover an item for its lore.</p>';
+    h += gridHtml(P.map((p) => p.it));
+    let mage = 0, melee = 0; const rowsV = P.map((p) => { const i = (p.st.Intelligence || 0) + (p.st['Ability Damage'] || 0) * 0, m = (p.st.Strength || 0) + (p.st['Crit Damage'] || 0); const v = i > m ? 'mage' : i < m ? 'melee' : 'neutral'; if (v === 'mage') mage++; if (v === 'melee') melee++; return '<tr><td style="text-align:left">' + esc(p.slot) + '</td><td style="text-align:left">' + esc(p.name) + '</td><td>' + num(p.st.Intelligence || 0) + '</td><td>' + num(p.st.Strength || 0) + '</td><td>' + num(p.st['Crit Damage'] || 0) + '</td><td>' + num(p.st.Ferocity || 0) + '</td><td>' + num(p.st['Ability Damage'] || 0) + '</td><td style="color:' + (v === 'mage' ? '#5af' : v === 'melee' ? '#f95' : '#aaa') + '">' + v + '</td></tr>'; }).join('');
+    const lean = mage === melee ? 'mixed' : mage > melee ? 'mage' : 'melee'; const strong = Math.abs(mage - melee) >= 3 ? 'clear lean' : 'weak lean';
+    h += '<div class="statgrid" style="margin:8px 0"><div class="stat"><div class="k">Detected setup</div><div class="v">' + (lean === 'mixed' ? 'Mixed (' + mage + ' mage, ' + melee + ' melee)' : lean + ' (' + mage + ' mage, ' + melee + ' melee; ' + strong + ')') + '</div></div></div>';
+    h += tbl(['Slot', 'Item', 'Intelligence', 'Strength', 'Crit Damage', 'Ferocity', 'Ability Damage', 'Vote'], rowsV);
+    h += '<p class="hint">Ability Damage and Ferocity are shown for reference and are not used in the vote. Lore stats include reforge, gems and enchants, so a piece with an Intelligence reforge or gems can swing its own vote.</p></section>';
+    // ---- finishing steps per piece
+    const rc = pr('RECOMBOBULATOR_3000'), fume = pr('FUMING_POTATO_BOOK'), hotb = pr('HOT_POTATO_BOOK');
+    const steps = []; // { piece, step, cost, src }
+    for (const p of P) {
+        const ea = p.ea, meta = RES.items[ea.id] || {}, nmx = p.slot + ': ' + p.name;
+        const cat = meta.category || '';
+        if (!(ea.rarity_upgrades > 0) && ACC_UP[meta.tier] && /SWORD|LONGSWORD|BOW|HELMET|CHESTPLATE|LEGGINGS|BOOTS|NECKLACE|CLOAK|BELT|GLOVES|BRACELET|WAND/.test(cat + ' ' + p.slot.toUpperCase() + ' ' + (ea.id || ''))) steps.push({ piece: nmx, step: 'Recombobulate (rarity ' + (meta.tier || '?') + ' to ' + ACC_UP[meta.tier] + ')', cost: rc, src: 'Recombobulator 3000, ' + (rc != null ? 'live price' : 'no price') });
+        if ((ea.upgrade_level ?? 0) === 5 && /\u272a/.test(p.name)) { const ids = SETUP_MSTAR.filter(bzHas); const tot = ids.length === 5 ? SETUP_MSTAR.reduce((a, id) => a + (pr(id) || 0), 0) : null; steps.push({ piece: nmx, step: 'Master stars 6 to 10 (items with 5 stars can take up to 5 master stars)', cost: tot, src: tot != null ? 'First to Fifth Master Star, live Bazaar' : 'master star prices not all found' }); }
+        const hp = ea.hot_potato_count || 0;
+        if (hp < 10 && /SWORD|LONGSWORD|BOW|HELMET|CHESTPLATE|LEGGINGS|BOOTS/.test(cat + ' ' + p.slot.toUpperCase())) steps.push({ piece: nmx, step: 'Hot Potato Books (' + hp + ' of 10 applied)', cost: hotb != null ? hotb * (10 - hp) : null, src: 'Hot Potato Book x' + (10 - hp) + ', live price' });
+        else if (hp >= 10 && hp < 15 && /SWORD|LONGSWORD|BOW|HELMET|CHESTPLATE|LEGGINGS|BOOTS/.test(cat + ' ' + p.slot.toUpperCase())) steps.push({ piece: nmx, step: 'Fuming Potato Books (' + (hp - 10) + ' of 5 applied)', cost: fume != null ? fume * (15 - hp) : null, src: 'Fuming Potato Book x' + (15 - hp) + ', live price' });
+        const ench = ea.enchantments || {}; const gaps = [];
+        for (const [k, lv] of Object.entries(ench)) { if (/^ultimate_/.test(k)) continue; const key = k.replace(/_/g, ' '), mx = ENCH[key] ?? ENCH[k.replace(/_/g, '-')]; if (!mx || lv >= mx) continue; const bid = 'ENCHANTMENT_' + k.toUpperCase() + '_' + mx; gaps.push({ k, lv, mx, px: bzHas(bid) ? pr(bid) : null }); }
+        gaps.sort((a, b) => (b.px ?? -1) - (a.px ?? -1)); for (const g of gaps.slice(0, 5)) steps.push({ piece: nmx, step: 'Enchant ' + g.k.replace(/_/g, ' ') + ' ' + g.lv + ' to ' + g.mx + ' (community max table)', cost: g.px, src: g.px != null ? 'enchanted book on the Bazaar' : 'book not on the Bazaar (not priced)' });
+    }
+    h += '<section><h3>' + tabIcon('block/anvil') + 'Finishing steps for the worn setup (DATA)</h3><p class="hint">Read from the ExtraAttributes of each piece above: recomb count, upgrade level, potato counts and enchants. Prices are live (lower of Bazaar buy and lowest BIN). Enchant maxes come from the site\'s community max table (enchmax.json), so a level can be listed that is not obtainable on that item type; unpriced rows are marked. Gem slots and reforge choice are not judged here because the right pick depends on the item. Sorted cheapest first, unpriced last.</p>';
+    steps.sort((a, b) => (a.cost == null) - (b.cost == null) || (a.cost ?? 0) - (b.cost ?? 0));
+    h += steps.length ? tbl(['Piece', 'Step', 'Cost', 'Source'], steps.map((x) => '<tr><td style="text-align:left">' + esc(x.piece) + '</td><td style="text-align:left">' + esc(x.step) + '</td><td>' + (x.cost != null ? '<b>' + coins(x.cost) + '</b>' : '-') + '</td><td style="text-align:left;color:#aaa">' + esc(x.src) + '</td></tr>').join('')) : '<p class="empty">No open finishing steps found on the worn pieces.</p>';
+    h += '</section>';
+    // ---- Voidgloom to Terminator
+    const sb = s.me.slayer?.slayer_bosses?.enderman || {}, xp = sb.xp || 0, k = (n) => sb['boss_kills_tier_' + n] || 0; let lvl = 0; SLAYER_XP.forEach((x, i) => { if (xp >= x) lvl = i + 1; });
+    const owned = ownedItems(s), has = (id) => owned.some((e) => e.id === id); const need = Math.max(0, 100000 - xp), t4 = Math.ceil(need / 500);
+    const parts = [['JUDGEMENT_CORE', 1, 'bin'], ['NULL_BLADE', 3, 'bz'], ['BRAIDED_GRIFFIN_FEATHER', 4, 'bz'], ['TESSELLATED_ENDER_PEARL', 8, 'bz'], ['TARANTULA_SILK', 128, 'bz']];
+    let craft = 0, craftOk = true; const prow = parts.map(([id, n, src]) => { const px = src === 'bin' ? RT_LB(id) : pr(id); if (px == null) craftOk = false; else craft += px * n; return '<tr><td style="text-align:left">' + esc(prettyName(id)) + '</td><td>' + n + '</td><td>' + (px != null ? coins(px) : '-') + '</td><td>' + (px != null ? coins(px * n) : '-') + '</td><td style="text-align:left;color:#aaa">' + (src === 'bin' ? 'lowest BIN (it only drops from a T4 Voidgloom at 0.075%)' : 'Bazaar / lowest BIN') + '</td></tr>'; }).join('');
+    const termBin = RT_LB('TERMINATOR');
+    h += '<section><h3>' + tabIcon('item/bow') + 'Slayer path: Voidgloom Seraph to Terminator</h3><p class="hint">Not a money method, so it lives here. <b>DATA</b> = your profile and live prices. <b>GUIDE</b> = wiki: <a href="https://hypixelskyblock.minecraft.wiki/w/Terminator" target="_blank" rel="noopener">Terminator</a>, <a href="https://hypixelskyblock.minecraft.wiki/w/Voidgloom_Seraph" target="_blank" rel="noopener">Voidgloom Seraph</a>, <a href="https://hypixelskyblock.minecraft.wiki/w/Judgement_Core" target="_blank" rel="noopener">Judgement Core</a>, <a href="https://hypixelskyblock.minecraft.wiki/w/Enderman_Slayer" target="_blank" rel="noopener">Enderman Slayer</a> (read 2026-12-09). Whether your gear can kill T4 (210M health) is NOT modelled: no verified damage model exists.</p>';
+    const r = (tag, a, b, c) => '<tr><td>' + tag + '</td><td style="text-align:left">' + a + '</td><td style="text-align:left">' + b + '</td><td style="text-align:left">' + c + '</td></tr>';
+    let body = '';
+    body += r('DATA', 'Enderman Slayer level', 'Level ' + lvl + ' (' + num(xp) + ' XP)', lvl >= 7 ? 'Terminator can be used' : 'Terminator needs level 7 (100,000 XP); ' + num(need) + ' XP to go');
+    body += r('DATA', 'Boss kills', 'T1 ' + k(0) + ', T2 ' + k(1) + ', T3 ' + k(2) + ', T4 ' + k(3), k(2) > 0 ? 'T4 is unlocked' : 'Kill a T3 (20,000 coins to start) to unlock T4 (50,000 to start)');
+    body += r('GUIDE', 'T4 kills for level 7', lvl >= 7 ? 'done' : 'about ' + num(t4) + ' (500 XP each)', lvl >= 7 ? '-' : 'about ' + coins(t4 * 50000) + ' in start fees; ignores the T3 and any kill that fails');
+    body += r('DATA', 'Judgement Core', has('JUDGEMENT_CORE') ? 'owned' : 'not owned', has('JUDGEMENT_CORE') ? '-' : RT_LB('JUDGEMENT_CORE') != null ? 'lowest BIN ' + coins(RT_LB('JUDGEMENT_CORE')) : 'no listing found');
+    body += r('DATA', 'Terminator', has('TERMINATOR') ? 'owned' : 'not owned', has('TERMINATOR') ? '-' : (termBin != null ? 'lowest BIN ' + coins(termBin) : 'no listing found') + (craftOk ? '; crafting it from parts is about ' + coins(craft) : ''));
+    h += '<table class="floors lt"><thead><tr><th>Type</th><th>Step</th><th>Status</th><th>Detail</th></tr></thead><tbody>' + body + '</tbody></table>';
+    h += '<h4 style="margin:12px 0 4px">Terminator recipe (GUIDE) at current prices (DATA)</h4>' + tbl(['Part', 'Qty', 'Each', 'Total', 'Price source'], prow) + '<p class="hint">Crafting total ' + (craftOk ? coins(craft) : 'incomplete (a part has no price)') + ' vs buying the finished item ' + (termBin != null ? coins(termBin) : '-') + '. Your purse: ' + coins(s.me.currencies?.coin_purse ?? 0) + '. Buying early ties the coins up, since Terminator cannot be used before Enderman Slayer 7.</p></section>';
+    return h;
+}
+
 function tabMisc(s) {
     const pm = s.me.player_stats?.pets?.milestone || {};
     const tt = (n, lines) => '<div style="color:#fa0;font-weight:700">' + esc(n) + '</div>' + lines.map((l) => '<div style="color:#aaa">' + l + '</div>').join('');
