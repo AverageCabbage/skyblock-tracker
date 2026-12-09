@@ -2680,3 +2680,6 @@ async function snFetch(u) {
     let last; for (const t of tries) { try { const n = await t(); if (n) return n; } catch (e) { last = e; if (e?.status === 429) throw e; } }
     throw last || new Error('no name');
 }
+
+// Explanations toggle: hides the small gray .hint text blocks on every tab (warnings with their own color stay). Saved in this browser.
+(function () { let on = true; try { on = JSON.parse(localStorage.getItem('hints_on')) !== false; } catch {} const paint = () => { document.body.classList.toggle('nohints', !on); const b = document.getElementById('hintbtn'); if (b) b.textContent = 'Explanations: ' + (on ? 'on' : 'off'); }; paint(); document.addEventListener('click', (e) => { if (e.target.id !== 'hintbtn') return; on = !on; try { localStorage.setItem('hints_on', JSON.stringify(on)); } catch {} paint(); }); })();
