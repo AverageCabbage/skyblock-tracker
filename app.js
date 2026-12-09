@@ -1460,7 +1460,7 @@ function ovMiningForaging(me) {
     return h;
 }
 function tabMoney(s) {
-    let pre = ''; try { const L = setupLean(s); pre = '<details class="hint" style="margin:6px 0"><summary><b>Your setup: ' + L.lean + '</b> (Intelligence ' + num(L.totI) + ' vs Strength + Crit Damage ' + num(L.totM) + ' on your worn gear). Click for the evidence, finishing steps and the Voidgloom to Terminator path.</summary>' + setupHtml(s) + slayerPathHtml(s) + '</details>'; } catch (e) { pre = '<p class="hint">Setup detection failed: ' + esc(String(e.message || e)) + '</p>'; }
+    let pre = '<p style="background:rgba(255,170,0,.12);border:1px solid rgba(255,170,0,.4);border-radius:6px;padding:6px 10px;margin:0 0 8px"><b>Work in progress.</b> Methods and routes here are still being expanded and re-verified, and rates are community averages (SkyCofl task tracker), not tuned to your gear. Treat every number as an estimate.</p>'; try { const L = setupLean(s); pre = '<details class="hint" style="margin:6px 0"><summary><b>Your setup: ' + L.lean + '</b> (Intelligence ' + num(L.totI) + ' vs Strength + Crit Damage ' + num(L.totM) + ' on your worn gear). Click for the evidence, finishing steps and the Voidgloom to Terminator path.</summary>' + setupHtml(s) + slayerPathHtml(s) + '</details>'; } catch (e) { pre = '<p class="hint">Setup detection failed: ' + esc(String(e.message || e)) + '</p>'; }
     return pre + methodsHtml(s) + (s.route ? routeHtml(s) : '');
 }
 
@@ -2267,11 +2267,24 @@ const DY_TIMER = { puz: 864e5, exp: 864e5 };
 const dyTmLoad = () => { try { return JSON.parse(localStorage.getItem('dy_tm')) || {}; } catch { return {}; } };
 const dyTmLeft = (id, now) => { const t = dyTmLoad()[id]; const left = t ? t + DY_TIMER[id] - now : 0; return left > 0 ? left : 0; };
 const dyTmFmt = (ms) => Math.floor(ms / 36e5) + 'h ' + String(Math.floor((ms % 36e5) / 6e4)).padStart(2, '0') + 'm';
+// Mod sync (Dec 9, he approved): the QoL mod catches daily-completion chat messages and POSTs them to the worker's /daily route; the site reads them back here and applies them exactly like local ticks. Value shape: { id: [ms timestamps, ...] }.
+let DY_REMOTE = null, DY_REMOTE_T = 0, DY_REMOTE_OK = false;
+async function dyRemoteLoad() { if (Date.now() - DY_REMOTE_T < 6e4) return; DY_REMOTE_T = Date.now(); try { const r = await fetch(WORKER + '/daily'); if (!r.ok) throw 0; DY_REMOTE = await r.json(); DY_REMOTE_OK = true; } catch { DY_REMOTE_OK = false; } }
+function dySyncApply(now) {
+    if (!DY_REMOTE) return;
+    for (const id of Object.keys(DY_TIMER)) { const t = (DY_REMOTE[id] || []).reduce((a, b) => Math.max(a, b), 0); if (t) { const x = dyTmLoad(); if (t > (x[id] || 0)) { x[id] = t; lsSet('dy_tm', x); } } }
+    const exm = dyExLoad(); let ch = false;
+    for (const id of Object.keys(DY_EX)) { const arr = DY_REMOTE[id] || []; if (!arr.length) continue; const pk = DY_EX[id](now); const n = arr.filter((t) => DY_EX[id](t) === pk).length; const need = id === 'pearls' ? 3 : 1; if (n >= need && exm[id] !== pk) { exm[id] = pk; ch = true; } }
+    if (ch) lsSet('dy_ex', exm);
+    const k = etInfo(now).key; const cur = dyLoad()[k] || {}; let ch2 = false;
+    for (const id of Object.keys(DY_REMOTE)) { if (DY_TIMER[id] || DY_EX[id] || id === 'mini') continue; if ((DY_REMOTE[id] || []).some((t) => etInfo(t).key === k) && !cur[id]) { cur[id] = 1; ch2 = true; } }
+    if (ch2) { const out = {}; out[k] = cur; lsSet('dy_manual', out); }
+}
 const dyExLoad = () => { try { return JSON.parse(localStorage.getItem('dy_ex')) || {}; } catch { return {}; } };
 const dyLoad = () => { try { return JSON.parse(localStorage.getItem('dy_manual')) || {}; } catch { return {}; } };
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-dy]'); if (!b || !STATE) return; if (DY_TIMER[b.dataset.dy]) { const x = dyTmLoad(), id = b.dataset.dy; if (dyTmLeft(id, Date.now()) > 0) delete x[id]; else x[id] = Date.now(); lsSet('dy_tm', x); render(); return; } if (DY_EX[b.dataset.dy]) { const x = dyExLoad(), pk = DY_EX[b.dataset.dy](Date.now()); if (x[b.dataset.dy] === pk) delete x[b.dataset.dy]; else x[b.dataset.dy] = pk; lsSet('dy_ex', x); render(); return; } const k = etInfo(Date.now()).key; const m = dyLoad(); const cur = m[k] || {}; if (cur[b.dataset.dy]) delete cur[b.dataset.dy]; else cur[b.dataset.dy] = 1; const out = {}; out[k] = cur; lsSet('dy_manual', out); render(); });
 function dyRows(s) {
-    const now = Date.now(), E = etInfo(now); const me = s.me; const man = dyLoad()[E.key] || {};
+    const now = Date.now(), E = etInfo(now); const me = s.me; dySyncApply(now); const man = dyLoad()[E.key] || {};
     const cnt = (v, stamp) => { if (v == null) return { n: 0, note: 'no counter in API' }; if (stamp === E.day) return { n: v, note: 'day stamp ' + stamp + ' = today' }; const u = Math.floor(now / 864e5); return { n: 0, note: 'stamp ' + stamp + ' is not today (' + E.day + ' in Eastern time), so 0 today' + (stamp === u && u !== E.day ? '; matches the UTC day, timezone of the stamp is uncertain' : '') }; };
     const R = []; const add = (r) => R.push(r);
     // Combat
@@ -2354,6 +2367,8 @@ function tabDaily(s) {
     const done = R.filter((r) => r.done).length; const left = E.nextReset - now; const hh = Math.floor(left / 36e5), mm = Math.floor((left % 36e5) / 6e4);
     let h = '<section><h3>' + tabIcon('item/clock_00') + 'Dailies</h3>';
     h += '<div class="statgrid" style="margin-bottom:10px"><div class="stat"><div class="k">Done today</div><div class="v">' + done + ' / ' + R.length + '</div></div><div class="stat"><div class="k">Resets in (US Eastern midnight)</div><div class="v">' + hh + 'h ' + mm + 'm</div></div><div class="stat"><div class="k">Reset at (your time)</div><div class="v">' + esc(new Date(E.nextReset).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div></div></div>';
+    setTimeout(() => dyRemoteLoad().then(() => { if (STATE?.tab === 'daily') render(); }), 0);
+    h += '<p class="hint">Mod sync: ' + (DY_REMOTE_OK ? 'connected, completions the QoL mod catches in chat are applied here automatically (worker /daily).' : 'no data from the worker yet; the /daily route needs to be deployed for mod auto-detect.') + '</p>';
     h += '<p class="hint">AUTO rows are read from your profile. MANUAL rows are not in the API, so click the box to mark them (saved in this browser, cleared at the reset). Not every daily resets at midnight ET: the Puzzler is a 24h cooldown from completion, Experimentation free charges reset 24h after the last one (Bits charges at midnight GMT), Heavy Pearls reset 8 PM ET, and Bachelor\'s Roses reset midnight UTC.</p>';
     const groups = []; for (const r of R) if (!groups.includes(r.g)) groups.push(r.g);
     for (const g of groups) {
