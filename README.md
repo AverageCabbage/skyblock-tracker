@@ -1,0 +1,1 @@
+Data branch for the Cabbage tracker. Written hourly by .github/workflows/snapshot.yml on main. summary.json is what the site reads. history.json holds the last 168 snapshots. This branch is force-pushed as a single commit each run to keep the repo small.
